@@ -52,7 +52,7 @@ map({ "v" }, "<c-_>", "<cmd>FloatTermVisual<cr>", { desc = "Send selected text t
 map({ "n", "v" }, "<leader>ca", "<cmd>lua vim.lsp.buf.code_action()<cr>", { desc = "LSP buffer code action" })
 
 vim.schedule(function()
-  map({ "n", "v" }, "<leader>cp", "<cmd>CopyPathMenu<cr>", { desc = "Copy path (menu)" })
+  map({ "n", "v" }, "<leader>cp", "<cmd>CopyMenu<cr>", { desc = "Copy path or content (menu)" })
 end)
 
 
