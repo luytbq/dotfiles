@@ -12,6 +12,10 @@ return {
     "snacks.nvim",
     ---@type snacks.Config
     keys = {
+        -- LazyVim.root() resolves to the enclosing git repo, so after :cd into a
+        -- subfolder the root-based explorer would still show the repo top.
+        { "<leader>e", function() Snacks.explorer() end, desc = "Explorer Snacks (cwd)" },
+        { "<leader>E", function() Snacks.explorer({ cwd = LazyVim.root() }) end, desc = "Explorer Snacks (root dir)" },
         { "<leader>fp", function() Snacks.picker() end, desc = "Snacks Pickers", },
         { "<leader>ff", function() Snacks.picker.files() end, desc = "Files", },
         { "<leader>fb", function() Snacks.picker.buffers({ layout = "select", }) end, desc = "Buffers" },
