@@ -128,9 +128,6 @@ export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"                   # This loads nvm
 [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion" # This loads nvm bash_completion
 
-# Load Angular CLI autocompletion.
-source <(ng completion script)
-
 export PATH=${PATH}:/opt/flutter/bin
 
 
@@ -160,5 +157,4 @@ export PATH=~/.opencode/bin:$PATH
 export PATH="$PATH:$(go env GOPATH)/bin"
 
 export PATH="/home/luytbq/.local/bin:$PATH"
-. "$HOME/.cargo/env"
 export PATH="$HOME/.local/bin:$PATH"
