@@ -160,12 +160,12 @@ bindsym $mod+Shift+8 move container to workspace number $ws8
 bindsym $mod+Shift+9 move container to workspace number $ws9
 bindsym $mod+Shift+0 move container to workspace number $ws10
 
-# move focused window to the laptop screen / external monitor
-bindsym $mod+Ctrl+1 move container to output eDP-1; focus output eDP-1
-bindsym $mod+Ctrl+2 move container to output HDMI-1; focus output HDMI-1
-# move the whole current workspace (all its windows) to the laptop screen / external monitor
-bindsym $mod+Ctrl+Shift+1 move workspace to output eDP-1
-bindsym $mod+Ctrl+Shift+2 move workspace to output HDMI-1
+# move the current workspace to the laptop screen / external monitor, keeping its number
+bindsym $mod+Ctrl+1 move workspace to output eDP-1
+bindsym $mod+Ctrl+2 move workspace to output HDMI-1
+# move every workspace to the laptop screen / external monitor
+bindsym $mod+Ctrl+Shift+1 exec --no-startup-id ~/.config/i3/move-all-workspaces.sh eDP-1
+bindsym $mod+Ctrl+Shift+2 exec --no-startup-id ~/.config/i3/move-all-workspaces.sh HDMI-1
 
 # region screenshot; --release so the selection tool can grab the pointer
 bindsym --release $mod+F12 exec --no-startup-id ~/.config/i3/screenshot.sh
