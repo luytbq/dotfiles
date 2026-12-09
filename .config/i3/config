@@ -168,7 +168,7 @@ bindsym $mod+Ctrl+Shift+1 exec --no-startup-id ~/.config/i3/move-all-workspaces.
 bindsym $mod+Ctrl+Shift+2 exec --no-startup-id ~/.config/i3/move-all-workspaces.sh HDMI-1
 
 # region screenshot; --release so the selection tool can grab the pointer
-bindsym --release $mod+F12 exec --no-startup-id ~/.config/i3/screenshot.sh
+bindsym --release $mod+F12 exec --no-startup-id shutter -s -e
 
 # reload the configuration file
 bindsym $mod+Shift+c reload
