@@ -161,8 +161,8 @@ bindsym $mod+Shift+9 move container to workspace number $ws9
 bindsym $mod+Shift+0 move container to workspace number $ws10
 
 # move focused window to the laptop screen / external monitor
-bindsym $mod+Ctrl+1 move container to output eDP-1; focus output eDP-1
-bindsym $mod+Ctrl+2 move container to output HDMI-1; focus output HDMI-1
+bindsym $mod+Ctrl+Shift+1 move container to output eDP-1; focus output eDP-1
+bindsym $mod+Ctrl+Shift+2 move container to output HDMI-1; focus output HDMI-1
 
 # region screenshot; --release so the selection tool can grab the pointer
 bindsym --release $mod+F12 exec --no-startup-id ~/.config/i3/screenshot.sh
