@@ -31,10 +31,12 @@ require("lazy").setup({
 		-- version = "*", -- try installing the latest stable version for plugins that support semver
 	},
 	install = { colorscheme = { "tokyonight", "habamax" } },
+	-- Every nvim instance fetches all plugins in parallel each hour; with many instances
+	-- open this spawns hundreds of git processes and exhausts RAM. Update via :Lazy instead.
 	checker = {
-		enabled = true, -- check for plugin updates periodically
-		notify = false, -- notify on update
-	},            -- automatically check for plugin updates
+		enabled = false,
+		notify = false,
+	},
 	performance = {
 		rtp = {
 			-- disable some rtp plugins
