@@ -131,6 +131,16 @@ opts = {
             },
         },
     },
+    -- xclip stays in the background to serve the clipboard, but inside the lazygit
+    -- float it shares lazygit's terminal session and dies of SIGHUP when the float
+    -- closes, emptying the clipboard. setsid detaches it from that session.
+    lazygit = (vim.fn.has("linux") == 1 and vim.fn.executable("xclip") == 1) and {
+        config = {
+            os = {
+                copyToClipboardCmd = "printf %s {{text}} | setsid xclip -selection clipboard -i >/dev/null 2>&1",
+            },
+        },
+    } or nil,
 
 },
 }
