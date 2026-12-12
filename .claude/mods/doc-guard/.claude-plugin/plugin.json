@@ -1,0 +1,1 @@
+{ "name": "doc-guard", "version": "0.2.0", "description": "Blocks Edit/Write that add writing-rule violations to docs and silent catch blocks to Java", "types": "./types/index.d.ts" }
