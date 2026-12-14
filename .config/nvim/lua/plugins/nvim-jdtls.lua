@@ -61,5 +61,23 @@ return {
       },
     })
     vim.lsp.enable("jdtls")
+
+    -- jdtls sends java.action.rename for the "Rename..." code action and after
+    -- extract refactorings, expecting the client to open its rename UI. The
+    -- nvim-jdtls handler only moves the cursor to the symbol, so open the rename
+    -- prompt there. Refactorings look the handler up in jdtls.commands, code
+    -- actions in vim.lsp.commands: replace it in both.
+    local jdtls = require("jdtls")
+    local move_to_target = jdtls.commands["java.action.rename"]
+    local function rename_at_target(command, ctx)
+      move_to_target(command, ctx)
+      if vim.api.nvim_get_current_buf() == ctx.bufnr then
+        vim.schedule(function()
+          vim.lsp.buf.rename(nil, { name = "jdtls" })
+        end)
+      end
+    end
+    jdtls.commands["java.action.rename"] = rename_at_target
+    vim.lsp.commands["java.action.rename"] = rename_at_target
   end,
 }
