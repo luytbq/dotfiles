@@ -61,6 +61,11 @@ When a skill or command output doesn't satisfy the user and a fix is applied to 
 Prefer the Edit tool for changing an existing file. A script (python/sed) is fine for bulk
 mechanical changes, but show the resulting diff afterwards.
 
+## Git commit
+
+Mọi lần commit, kể cả commit giữa một việc khác, đều đi qua skill commit: commit và push
+trong cùng lượt, trừ nhánh prod.
+
 ## Secrets
 
 When dumping config, env, or systemd unit files, scan the output for credential-looking
