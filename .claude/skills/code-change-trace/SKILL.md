@@ -1,4 +1,12 @@
-Analyze code changes and produce a markdown document tracing the full call chain (upstream callers → changed method → downstream effects), with before/after comparison and impact analysis. Optionally generate a draw.io diagram.
+---
+name: code-change-trace
+description: Trace a code change through its full call chain (upstream callers --> changed method --> downstream effects such as DB writes and HTTP responses) and write a markdown report with before/after impact analysis, optionally with a draw.io diagram. Use when the user types /code-change-trace, or asks to trace, analyze the impact of, or map the call flow around uncommitted changes, a commit, or a commit range.
+argument-hint: "[commit-range] [--drawio] [--help] [output-path]"
+---
+
+# Code Change Trace
+
+Trace the full call chain around changed methods (upstream callers --> changed method --> downstream effects), compare before and after, and write the result as a markdown document. Optionally generate a draw.io diagram.
 
 ## Input
 
@@ -9,9 +17,9 @@ $ARGUMENTS
 `[commit-range] [--drawio] [--help] [output-path]`
 
 - **commit-range** (optional): specifies which changes to analyze
-  - _(empty)_ — uncommitted changes (staged + unstaged)
-  - `<commit>` — diff from that commit to HEAD (e.g. `abc1234`, `HEAD~3`)
-  - `<commit1>..<commit2>` — diff between two specific commits
+  - _(empty)_ - uncommitted changes (staged + unstaged)
+  - `<commit>` - diff from that commit to HEAD (e.g. `abc1234`, `HEAD~3`)
+  - `<commit1>..<commit2>` - diff between two specific commits
 - **--drawio** (optional): also generate a `.drawio` diagram file
 - **--help** (optional): print usage summary and exit
 - **output-path** (optional): path for the output file(s). Default: next to the first changed file, named `{basename}-changes-flow.md`
@@ -21,7 +29,7 @@ $ARGUMENTS
 If `--help` is in the arguments, print the following and stop:
 
 ```
-Usage: /analyze-changes [commit-range] [--drawio] [output-path]
+Usage: /code-change-trace [commit-range] [--drawio] [output-path]
 
 Analyze code changes and trace the full call chain around modified methods.
 
@@ -42,11 +50,11 @@ Output:
   {base}-changes-flow.drawio   Draw.io diagram (only with --drawio)
 
 Examples:
-  /analyze-changes                      Analyze uncommitted changes
-  /analyze-changes HEAD~1               Analyze last commit
-  /analyze-changes abc123..def456       Analyze range between two commits
-  /analyze-changes --drawio             Uncommitted changes + draw.io diagram
-  /analyze-changes HEAD~2 --drawio      Last 2 commits + diagram
+  /code-change-trace                      Analyze uncommitted changes
+  /code-change-trace HEAD~1               Analyze last commit
+  /code-change-trace abc123..def456       Analyze range between two commits
+  /code-change-trace --drawio             Uncommitted changes + draw.io diagram
+  /code-change-trace HEAD~2 --drawio      Last 2 commits + diagram
 ```
 
 ## Instructions
@@ -113,7 +121,7 @@ For each downstream effect, compare before vs after:
 Write the output markdown file with this structure:
 
 ```markdown
-# Flow: `ClassName.methodName()` — [one-line change summary]
+# Flow: `ClassName.methodName()` - [one-line change summary]
 
 ## Change Summary
 
@@ -122,7 +130,7 @@ Write the output markdown file with this structure:
 
 ---
 
-## Full Call Chain (Upstream → Changed Method → Downstream)
+## Full Call Chain (Upstream --> Changed Method --> Downstream)
 
 [ASCII flowchart using box-drawing characters showing the full chain.
  Each node shows: method signature, file:line, brief description.
@@ -164,7 +172,7 @@ If `--drawio` is in the arguments, generate a `.drawio` file following the `draw
 - **CRITICAL draw.io rules** (from drawio-style-guide):
   - Every edge MUST contain `<mxGeometry relative="1" as="geometry"/>`
   - Edge labels go as `value` attribute on the edge `<mxCell>`, NOT as nested children
-  - All `<mxCell>` elements must be direct children of `<root>` — never nest cells
+  - All `<mxCell>` elements must be direct children of `<root>` - never nest cells
   - Include impact analysis table as an HTML table in a info-box node at the bottom
 
 Save as `{output-base}-changes-flow.drawio`.
