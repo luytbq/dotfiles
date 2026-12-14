@@ -35,6 +35,24 @@ function kiemShortcuts(text: string): Hit[] {
     .map(m => ({ key: `kiểm ${(m[1] ?? '').toLowerCase()}`, line: lineAt(text, m.index ?? 0) }))
 }
 
+// "khách" đứng một mình là viết tắt của "khách hàng"; các từ ghép thật thì giữ
+const KHACH_NEXT_OK = new Set(['hàng', 'sạn', 'quan', 'thể', 'mời', 'du', 'vãng', 'khứa', 'lạ', 'quen'])
+const KHACH_PREV_OK = new Set(['hành', 'quý', 'tiếp', 'đãi', 'chủ', 'hiếu', 'thực', 'du', 'chính', 'kiếm'])
+const KHACH = /(?<!\p{L})khách(?!\p{L})/giu
+const WORD_AFTER = /^[ \t]+(\p{L}+)/u
+const WORD_BEFORE = /(\p{L}+)[ \t]+$/u
+
+function khachShortcuts(text: string): Hit[] {
+  return [...text.matchAll(KHACH)]
+    .filter(m => {
+      const at = m.index ?? 0
+      const next = (text.slice(at + m[0].length).match(WORD_AFTER)?.[1] ?? '').toLowerCase()
+      const prev = (text.slice(Math.max(0, at - 20), at).match(WORD_BEFORE)?.[1] ?? '').toLowerCase()
+      return !KHACH_NEXT_OK.has(next) && !KHACH_PREV_OK.has(prev)
+    })
+    .map(m => ({ key: 'khách', line: lineAt(text, m.index ?? 0) }))
+}
+
 const PASSES_ERROR_ON =
   /\b(log|logger|LOG|LOGGER)\b|\.(error|warn|warning|severe|info|debug)\(|\bthrow\b|printStackTrace|\bfail\(|\.fail\(|\breject\(/
 
@@ -63,6 +81,7 @@ function silentCatches(text: string): Hit[] {
 
 const RULES: Rule[] = [
   { message: 'viết "kiểm tra", không viết "kiểm X"', applies: isMarkdown, find: kiemShortcuts },
+  { message: 'viết "khách hàng", không viết "khách"', applies: isMarkdown, find: khachShortcuts },
   { message: 'không dùng em dash, dùng "-"', applies: isMarkdown, find: matchLines(/—/g) },
   { message: 'không dùng "→", dùng "-->"', applies: isMarkdown, find: matchLines(/→/g) },
   {

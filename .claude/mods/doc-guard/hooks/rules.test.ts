@@ -11,6 +11,12 @@ test('flags "kiểm X" and allows real compounds', async () => {
   expect(check(MD, '', 'Kiểm tra, kiểm soát, kiểm định, kiểm thử, kiểm toán đều đúng.').length).toBe(0)
 })
 
+test('flags bare "khách" and allows "khách hàng" and real compounds', async () => {
+  expect(check(MD, '', 'Khách bị trừ tiền, khách thấy trang lỗi.').length).toBe(2)
+  expect(check(MD, '', 'Khách hàng thanh toán, hành khách, quý khách, khách sạn, khách quan.').length).toBe(0)
+  expect(check(MD, '', 'Trang trả về cho khách.').length).toBe(1)
+})
+
 test('flags em dash and arrow in markdown only, allows "như trên"', async () => {
   expect(check(MD, '', 'A — B --> C → D, như trên').length).toBe(2)
   expect(check('/p/A.java', '', 'String s = "A — B";').length).toBe(0)
