@@ -1,12 +1,19 @@
+---
+name: commit
+description: Commit and push in one go. Use whenever creating a git commit in any repo, whether the user types /commit, asks to commit, or a commit is part of another task. A commit always includes the push except on the production branch (prod) or when the push is rejected.
+---
+
 # Commit and Push
 
-Commit the current changes, then push to the remote.
+Commit the current changes, then push to the remote in the same turn. A commit always
+includes the push: never report "committed, not pushed" and wait for another turn. This
+applies to every commit, including a plain git commit made while doing another task.
 
 ## Steps
 
 1. Run git diff --cached to see staged changes. If nothing is staged, run git diff to analyze unstaged changes and stage them.
 2. Write the commit message following the format below, then commit.
-3. Push right away, without asking:
+3. Push right away, without asking, except on the production branch (prod): there, stop after the commit and ask the user before pushing.
    - If the branch has an upstream, run git push.
    - If not, run git push -u origin followed by the branch name.
 4. Report the commit hash, the subject line, and the branch that was pushed.
