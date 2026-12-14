@@ -89,8 +89,8 @@ bindsym $mod+Right focus right
 bindsym $mod+Shift+j move left
 bindsym $mod+Shift+k move down
 bindsym $mod+Shift+semicolon move right
-bindsym $mod+Shift+h move left
-bindsym $mod+Shift+l move right
+bindsym $mod+Shift+h exec --no-startup-id ~/.config/i3/move-in-workspace.sh left
+bindsym $mod+Shift+l exec --no-startup-id ~/.config/i3/move-in-workspace.sh right
 
 # alternatively, you can use the cursor keys:
 bindsym $mod+Shift+Left move left
