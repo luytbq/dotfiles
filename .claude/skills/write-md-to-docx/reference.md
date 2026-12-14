@@ -187,6 +187,10 @@ A right-aligned, red note
   | Status | OK    |
   ```
 
+  `widths=30,70` fixes column widths as relative weights, one positive number
+  per column, instead of the content-based allocation. Use it when a short
+  label column steals room from a long text column.
+
   Unknown options (or a `header` value other than true/false) emit a `table`
   warning and are ignored.
 
