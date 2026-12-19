@@ -4,7 +4,9 @@ return {
 	opts = function()
 		---@diagnostic disable-next-line: duplicate-set-field
 		LazyVim.cmp.actions.snippet_forward = function()
-			if require("luasnip").jumpable(1) then
+			-- history = true giữ snippet cũ sau khi rời đi; jumpable(1) vẫn true
+			-- nên Tab sẽ kéo cursor về placeholder cũ thay vì chèn tab
+			if require("luasnip").locally_jumpable(1) then
 				vim.schedule(function()
 					require("luasnip").jump(1)
 				end)
