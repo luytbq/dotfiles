@@ -1,5 +1,5 @@
 ---
-name: review-document
+name: document-audit
 description: Rà toàn văn một tài liệu kỹ thuật tiếng Việt (design doc, dev-analysis, spec, đề xuất, báo cáo, bảng cho PO duyệt) - đọc tuyến tính từ đầu tới cuối, xác minh từng mệnh đề với nguồn thật (code, DB, log, tài liệu đối tác), soi văn phong, chỗ mập mờ và độ nhất quán giữa các mục, rồi trả một bảng đề xuất đánh số để user duyệt trước khi sửa. Dùng khi user nói rà toàn văn, rà soát tài liệu, review tài liệu, soát lại doc, đọc lại toàn bộ doc, kiểm tra văn phong tài liệu, hoặc trước khi gửi tài liệu cho reviewer, PO, đối tác.
 ---
 
