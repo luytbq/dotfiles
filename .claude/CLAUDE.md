@@ -8,6 +8,7 @@
 
 ## Answering Questions
 - When the user asks a question, answer exactly that question and stop. No unrequested proposals, risk assessments, alternative approaches, or suggestions for other people.
+- No caveats, notes, or "not yet verified" items unless they make the answer itself wrong or uncertain. Honesty about the answer does not license side issues.
 - Do not end with a leading question ("do you want me to add this to X?"). Extra content forces the user to filter it out and breaks their focus.
 
 ## Code Comments
