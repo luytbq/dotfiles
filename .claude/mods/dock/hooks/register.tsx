@@ -3,17 +3,20 @@ import type { EngineInterface, PromptComposeSection, Register } from 'claude-cod
 
 import type { TabInfo, TabReplyOf, TabRequest } from './tab'
 import { LIMIT, limitTab } from './tabs/limit'
+import { TOOLS, drawPlan, planGroup, planResult, planUse, toolsTab } from './tabs/tools'
 import { USAGE, usageTab } from './tabs/usage'
 import { Rule, TabBar } from './widgets'
 
 // A new tab is a module under ./tabs: its TabInfo goes in TABS (the order drawn)
 // and its handler in a case of dispatch.
-const TABS: TabInfo[] = [USAGE, LIMIT]
+const TABS: TabInfo[] = [USAGE, TOOLS, LIMIT]
 
 async function dispatch($: EngineInterface, id: string, req: TabRequest): Promise<unknown> {
   switch (id) {
     case USAGE.id:
       return usageTab($, req)
+    case TOOLS.id:
+      return toolsTab($, req)
     case LIMIT.id:
       return limitTab($, req)
     default:
@@ -69,7 +72,9 @@ export const register: Register = on => {
       const deny = await ask($, tab.id, { kind: 'toolCall', e })
       if (deny !== undefined) return { deny }
     }
-    return next(e)
+    const result = await next(e)
+    for (const tab of TABS) await ask($, tab.id, { kind: 'toolResult', e, result })
+    return result
   })
 
   on('prompt.compose', async ($, e, next) => {
@@ -93,6 +98,23 @@ export const register: Register = on => {
     await update($, isOn, () => now)
     await $.store.set('isOn', now)
     return { text: now ? 'Dock shown.' : 'Dock hidden.' }
+  })
+
+  // Transcript rows: the Tools tab decides whether each keeps the engine's drawing,
+  // shrinks to a line, or draws nothing. They follow the tab while the dock is hidden.
+  on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
+    const plan = await planGroup($, e.props)
+    return plan.kind === 'keep' ? next(e) : drawPlan($.ui.resolve(e), plan)
+  })
+
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    const plan = await planUse($, e.props)
+    return plan.kind === 'keep' ? next(e) : drawPlan($.ui.resolve(e), plan)
+  })
+
+  on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
+    const plan = await planResult($, e.props)
+    return plan.kind === 'keep' ? next(e) : drawPlan($.ui.resolve(e), plan)
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

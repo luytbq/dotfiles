@@ -7,6 +7,7 @@ const HOUR = 60 * MIN
 
 const PROPS = {
   hasSurvey: false,
+  isCollapsed: false,
   isWorking: false,
   maxRows: 20,
   bodyColumns: 100,
@@ -57,7 +58,8 @@ function world(on: On, rateLimits: SessionRateLimit[] = [], percent = 16, stored
   on('command.register', () => ({ value: { command: 'dock' } }))
   on('ui.render', () => ({ type: 'Box', props: {}, children: [] }) as never)
   on('ui.status', () => ({ value: undefined }))
-  on('tool.call', () => ({ result: {} }))
+  // a Bash call of `boom` stands for a tool that reports an error
+  on('tool.call', (_, e) => ((e as { command?: string }).command === 'boom' ? { result: {}, isError: true } : { result: {} }) as never)
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('prompt.compose', () => ({ sections: [] }))
   on('turn.complete', () => ({ text: '' }))
@@ -175,4 +177,101 @@ test('caps start off in a new session, their values kept', async ($, on) => {
   await ui.press({ key: 'lines-toggle' })
   expect(await ui.find({ type: 'Text', text: ' L5 T- ' })).toBeDefined()
   await ui.unmount()
+})
+
+const ROW = { plugin: 'dock', surface: 'terminal' } as const
+const useRow = (props: Record<string, unknown>) =>
+  ({ ...ROW, component: 'ToolUse', props: { tool_use_id: 't1', tool: 'Bash', input: { command: 'ls -la' }, isRunning: false, isErrored: false, isInterrupted: false, ...props } }) as never
+const groupRow = (calls: Record<string, unknown>[], isExpanded = false) =>
+  ({
+    ...ROW,
+    component: 'ToolGroup',
+    props: { isActive: false, isExpanded, calls: calls.map(c => ({ input: {}, isRunning: false, isErrored: false, isInterrupted: false, ...c })) },
+  }) as never
+
+test('the Tools tab sits between Usage and Limit and starts in Full', async ($, on) => {
+  world(on)
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'dock-next' })
+  expect(await ui.find({ key: 'tools-mode-compact' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: ' off ' })).toBeDefined()
+  await ui.press({ key: 'dock-next' })
+  expect(await ui.find({ type: 'Text', text: 'Lines' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('Full keeps tool rows as the engine draws them', async ($, on) => {
+  world(on)
+  await $.session.start(START)
+  const row = await $.ui.mount(useRow({}))
+  expect(await row.find({ type: 'Text', text: /Bash/ })).toBeUndefined()
+  await row.unmount()
+})
+
+test('Compact draws one dim line per call and a count line per group', async ($, on) => {
+  world(on)
+  await $.session.start(START)
+  const band = await $.ui.mount(BAND)
+  await band.press({ key: 'dock-tab-tools' })
+  await band.press({ key: 'tools-mode-compact' })
+  const row = await $.ui.mount(useRow({}))
+  expect(await row.find({ type: 'Text', text: '· Bash(ls -la)' })).toBeDefined()
+  await row.unmount()
+  const group = await $.ui.mount(groupRow([{ tool: 'Read' }, { tool: 'Read' }, { tool: 'Grep' }]))
+  expect(await group.find({ type: 'Text', text: '· 2 Read, 1 Grep' })).toBeDefined()
+  await group.unmount()
+  await band.unmount()
+})
+
+test('Hidden draws nothing but failed and running calls, and the mode is kept', async ($, on) => {
+  const stored: Record<string, unknown> = {}
+  world(on, [], 16, stored)
+  await $.session.start(START)
+  const band = await $.ui.mount(BAND)
+  await band.press({ key: 'dock-tab-tools' })
+  await band.press({ key: 'tools-mode-hidden' })
+  expect(stored.toolsMode).toBe('hidden')
+  expect(await band.find({ type: 'Text', text: '▲ ' })).toBeDefined()
+
+  const plain = await $.ui.mount(useRow({}))
+  expect(await plain.find({ type: 'Text', text: /Bash/ })).toBeUndefined()
+  await plain.unmount()
+  const failed = await $.ui.mount(useRow({ isErrored: true }))
+  expect(await failed.find({ type: 'Text', text: '✖ Bash(ls -la) failed' })).toBeDefined()
+  await failed.unmount()
+  const running = await $.ui.mount(useRow({ isRunning: true }))
+  expect(await running.find({ type: 'Text', text: '… running Bash(ls -la)' })).toBeDefined()
+  await running.unmount()
+
+  await band.press({ key: 'tools-errors-toggle' })
+  const quiet = await $.ui.mount(useRow({ isErrored: true }))
+  expect(await quiet.find({ type: 'Text', text: /failed/ })).toBeUndefined()
+  await quiet.unmount()
+  await band.unmount()
+})
+
+test('ctrl+o and AskUserQuestion rows stay in full while hidden', async ($, on) => {
+  world(on, [], 16, { toolsMode: 'hidden' })
+  await $.session.start(START)
+  const expanded = await $.ui.mount(groupRow([{ tool: 'Read', isErrored: true }], true))
+  expect(await expanded.find({ type: 'Text', text: /failed/ })).toBeUndefined()
+  await expanded.unmount()
+  const ask = await $.ui.mount(useRow({ tool: 'AskUserQuestion', isErrored: true }))
+  expect(await ask.find({ type: 'Text', text: /failed/ })).toBeUndefined()
+  await ask.unmount()
+})
+
+test('the summary counts main-transcript calls and alerts on a failed one', async ($, on) => {
+  world(on, [], 16, { toolsMode: 'compact' })
+  await $.session.start(START)
+  await $.prompt.submit({ text: 'go' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as never)
+  const band = await $.ui.mount(BAND)
+  expect(await band.find({ type: 'Text', text: ' ≡ 1 ' })).toBeDefined()
+  await $.tool.call({ tool: 'Bash', command: 'boom' } as never)
+  expect(await band.find({ type: 'Text', text: ' ≡ 2 · 1 failed ' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '✖ ' })).toBeDefined()
+  await band.unmount()
 })
