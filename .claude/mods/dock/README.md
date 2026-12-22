@@ -3,6 +3,7 @@
 A band above the Claude Code prompt that holds tabs, one kind of information per tab. Built for the terminal.
 
 - Usage: the 5 hour and weekly plan limits (% used, time to reset) and the context window (% used, free space, Messages / Tools / Other). Read from Anthropic's usage service about every 2 minutes, shared across chats, and from each reply in between.
+- Tools: how tool calls show in the transcript. Full keeps them as Claude Code draws them, Compact shrinks each to one dim line, Hidden draws none (a running call keeps one dim line until it ends). Failed calls keep a red line unless the Errors switch is off. ctrl+o, --verbose and the rows of AskUserQuestion, Agent and ExitPlanMode always show in full. The mode is kept across sessions; only the display changes, never what runs or what the transcript file holds.
 - Limit: caps per turn on the final answer's lines and on tool calls. Tool calls past the cap are denied by the harness, subagents included; the line cap is an instruction added to the system prompt. Use the stepper to change a cap (it turns the cap on) and the switch to turn it on or off.
 
 Each tab label carries a short summary and an icon: a dim check when all is well, a yellow triangle when it needs attention (a limit or the context getting full, a cap turned on), a red cross when it is critical (90% of a limit, 80% of the context, a cap hit last turn).
