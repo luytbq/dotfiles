@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { MockClock, On, SessionRateLimit, SessionUsage } from 'claude-code'
+import type { MockClock } from 'claude-code/testing'
+import type { On, SessionRateLimit, SessionUsage } from 'claude-code'
 
 const NOW = Date.parse('2026-10-04T06:00:00Z')
 const MIN = 60_000
@@ -42,20 +43,39 @@ const iso = (ms: number) => new Date(NOW + ms).toISOString()
 
 // what the engine answers beneath the plugin
 function world(on: On, rateLimits: SessionRateLimit[] = [], percent = 16, stored?: Record<string, unknown>, hasMdv = true, files: Record<string, string> = {}) {
-  const now = { rateLimits, percent, sent: [] as string[], clock: undefined as unknown as MockClock }
+  const now = { rateLimits, percent, hasMdv, sent: [] as string[], spawned: [] as string[][], clock: undefined as unknown as MockClock }
   // mdv on PATH, serving until the test ends
-  on('process.run', () => ({ value: { exitCode: hasMdv ? 0 : 1, stdout: hasMdv ? '/usr/bin/mdv\n' : '', stderr: '' } }) as never)
-  on('process.spawn', async function* () {
+  on('process.run', () => ({ value: { exitCode: now.hasMdv ? 0 : 1, stdout: now.hasMdv ? '/usr/bin/mdv\n  --title <t>\n' : '', stderr: '' } }) as never)
+  on('process.spawn', async function* (_: unknown, e: { argv: string[] }, next: { signal: AbortSignal }) {
+    now.spawned.push([...e.argv])
     yield { stream: 'stdout', text: 'markdown-explorer serving /tmp/x\n  http://127.0.0.1:4321/\n' }
-    await new Promise(() => undefined)
+    // serves until the plugin ends the loop, as a killed child would
+    await new Promise<void>(resolve => next.signal.addEventListener('abort', () => resolve()))
+    return { value: { code: null, signal: 'SIGTERM' } }
   } as never)
   on('session.id', () => ({ value: 'abcdef1234567890' }))
   // files: path to text, the session folder's reply files among them
+  // a file's version and mtime move on every write, as on disk
+  const versions: Record<string, number> = {}
   on('fs.write', (_, e) => {
-    const w = e as { path: string; content: string }
-    files[w.path] = w.content
+    const w = e as { path: string; text: string; ifVersion?: number }
+    if (w.ifVersion !== undefined && (versions[w.path] ?? 1) !== w.ifVersion) return { value: { isSet: false } } as never
+    files[w.path] = w.text
+    versions[w.path] = (versions[w.path] ?? 1) + 1
+    return { value: w.ifVersion === undefined ? undefined : { isSet: true, version: versions[w.path] } } as never
+  })
+  on('fs.stat', (_, e) => {
+    const path = (e as { path: string }).path
+    const text = files[path]
+    if (text === undefined) throw new Error('ENOENT')
+    const version = versions[path] ?? 1
+    return { value: { kind: 'file', size: text.length, mtimeMs: version, isLink: false, realPath: path, version } } as never
+  })
+  on('fs.remove', (_, e) => {
+    delete files[(e as { path: string }).path]
     return { value: undefined } as never
   })
+  on('tool.register', () => ({ value: { name: 'mcp__dock__mdv_add_file' } }) as never)
   on('fs.read', (_, e) => {
     const text = files[(e as { path: string }).path]
     if (text === undefined) throw new Error('ENOENT')
@@ -323,8 +343,8 @@ test('MDV sends the latest reply comments without a heading and a general remark
     '/tmp/mdv-chat/abcdef12/001-1600.md': 'Cũ\n',
     '/tmp/mdv-chat/abcdef12/.orig/001-1600.md': 'Cũ\n',
     '/tmp/mdv-chat/abcdef12/002-1610.md':
-      'Phương án A dùng tool X\n<!-- [markdown-explorer-comment] on "tool X": đổi sang tool Y -->\n\n---\n\nNhận xét chung (bôi đen dòng này để comment)\n<!-- [markdown-explorer-comment] on "Nhận xét chung": ổn -->\n',
-    '/tmp/mdv-chat/abcdef12/.orig/002-1610.md': 'Phương án A dùng tool X\n\n---\n\nNhận xét chung (bôi đen dòng này để comment)\n',
+      'Dòng nói về [markdown-explorer-comment] trong văn bản\nPhương án A dùng tool X\n<!-- [markdown-explorer-comment] on "tool X": đổi sang tool Y -->\n\n---\n\nNhận xét chung (bôi đen dòng này để comment)\n<!-- [markdown-explorer-comment] on "Nhận xét chung": ổn -->\n',
+    '/tmp/mdv-chat/abcdef12/.orig/002-1610.md': 'Dòng nói về [markdown-explorer-comment] trong văn bản\nPhương án A dùng tool X\n\n---\n\nNhận xét chung (bôi đen dòng này để comment)\n',
   }
   const { sent, clock } = world(on, [], 16, undefined, true, files)
   await $.session.start(START)
@@ -336,8 +356,94 @@ test('MDV sends the latest reply comments without a heading and a general remark
   const text = sent.at(-1) ?? ''
   expect(text).toContain('1. "tool X" --> đổi sang tool Y')
   expect(text).toContain('Nhận xét chung: ổn')
+  expect(text.indexOf('Nhận xét chung')).toBeGreaterThan(text.indexOf('1. "tool X"'))
   expect(text).not.toContain('Về câu trả lời')
+  // the marker quoted in prose is neither a comment nor dropped from the file
+  expect(text).not.toContain('Dòng nói về')
+  expect(files['/tmp/mdv-chat/abcdef12/002-1610.md']).toContain('Dòng nói về [markdown-explorer-comment] trong văn bản')
   expect(text).not.toContain('sửa thẳng')
-  expect(files['/tmp/mdv-chat/abcdef12/002-1610.md']).not.toContain('markdown-explorer-comment')
+  expect(files['/tmp/mdv-chat/abcdef12/002-1610.md']).not.toContain('<!-- [markdown-explorer-comment]')
+  await ui.unmount()
+})
+
+test('MDV names the browser tab after the first prompt and restarts mdv on the same port for a new title', async ($, on) => {
+  const { spawned } = world(on)
+  on('session.messages', () => ({ value: [{ role: 'user', text: 'sửa lỗi refund timeout cho merchant', toolUses: [] }] }) as never)
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'dock-tab-mdv' })
+  expect(spawned[0]).toEqual(['mdv', '/tmp/mdv-chat/abcdef12', '--no-open', '--title', 'sửa lỗi refund'])
+  await ui.input({ key: 'dock-mdv-title', text: 'refund' })
+  expect(spawned[1]).toEqual(['mdv', '/tmp/mdv-chat/abcdef12', '--no-open', '--title', 'refund', '--port', '4321'])
+  await ui.unmount()
+})
+
+test('MDV follows a plan written in the task store: it waits under unsent comments, sends them under the file path, then catches up', async ($, on) => {
+  const source = '/home/u/projects/onepay/tasks/2026/T1/T1-plan.md'
+  const copy = '/tmp/mdv-chat/abcdef12/files/T1-plan.md'
+  const files: Record<string, string> = { [source]: 'Kế hoạch\n- bước 1\n' }
+  const { sent, clock } = world(on, [], 16, undefined, true, files)
+  await $.session.start(START)
+  await $.tool.call({ tool: 'Write', file_path: source, content: files[source] } as never)
+  expect(files[copy]).toContain('- bước 1')
+  expect(files[copy]).toContain('Nhận xét chung (bôi đen dòng này để comment)')
+
+  // a comment in mdv, then Claude changes the plan under it
+  files[copy] = files[copy]!.replace('- bước 1\n', '- bước 1\n<!-- [markdown-explorer-comment] on "bước 1": làm trước -->\n')
+  files[source] = 'Kế hoạch\n- bước 1\n- bước 2\n'
+  await clock.advance(2500)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'dock-tab-mdv' })
+  expect(await ui.find({ type: 'Text', text: /T1-plan\.md · lệch bản gốc/ })).toBeDefined()
+  expect(files[copy]).not.toContain('bước 2')
+
+  await ui.press({ key: 'dock-mdv-send' })
+  await clock.advance(10)
+  const text = sent.at(-1) ?? ''
+  expect(text).toContain(`Về file ${source}:`)
+  expect(text).toContain('1. "bước 1" --> làm trước')
+
+  await clock.advance(2500)
+  expect(files[copy]).toContain('- bước 2')
+  expect(files[copy]).not.toContain('markdown-explorer-comment')
+  expect(await ui.find({ type: 'Text', text: /T1-plan\.md · đồng bộ/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('MDV adds a file from the Thêm file field once, and Bỏ takes it and its copy away', async ($, on) => {
+  const source = '/home/u/notes/idea.md'
+  const copy = '/tmp/mdv-chat/abcdef12/files/idea.md'
+  const files: Record<string, string> = { [source]: 'Ý tưởng\n' }
+  world(on, [], 16, undefined, true, files)
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'dock-tab-mdv' })
+  await ui.input({ key: 'dock-mdv-add', text: source })
+  await ui.input({ key: 'dock-mdv-add', text: source })
+  expect(files[copy]).toContain('Ý tưởng')
+  expect(files['/tmp/mdv-chat/abcdef12/files/idea-2.md']).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /idea\.md · đồng bộ/ })).toBeDefined()
+  await ui.press({ key: 'dock-mdv-frm-0' })
+  expect(files[copy]).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /idea\.md/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('Reload mdv restarts mdv on its port, and starts it once mdv is installed after a missing start', async ($, on) => {
+  const world1 = world(on, [], 16, undefined, false)
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'dock-tab-mdv' })
+  expect(await ui.find({ type: 'Text', text: 'mdv is not on PATH' })).toBeDefined()
+  expect(world1.spawned.length).toBe(0)
+
+  world1.hasMdv = true
+  await ui.press({ key: 'dock-mdv-reload' })
+  expect(world1.spawned.length).toBe(1)
+  expect(await ui.find({ key: 'dock-mdv-open' })).toBeDefined()
+
+  await ui.press({ key: 'dock-mdv-reload' })
+  expect(world1.spawned[1]).toContain('--port')
+  expect(world1.spawned[1]).toContain('4321')
   await ui.unmount()
 })

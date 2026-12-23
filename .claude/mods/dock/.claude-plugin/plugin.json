@@ -1,6 +1,6 @@
 {
   "name": "dock",
-  "version": "0.3.1",
+  "version": "0.4.4",
   "description": "Tabbed band above the prompt: plan usage and context, tool-call display, answer and tool-call limits, mdv review of replies",
   "author": { "name": "luytbq" },
   "license": "MIT",

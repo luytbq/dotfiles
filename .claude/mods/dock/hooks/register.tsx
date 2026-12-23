@@ -3,7 +3,7 @@ import type { EngineInterface, PromptComposeSection, Register } from 'claude-cod
 
 import type { TabInfo, TabReplyOf, TabRequest } from './tab'
 import { LIMIT, limitTab } from './tabs/limit'
-import { MDV, mdvTab } from './tabs/mdv'
+import { MDV, mdvAddFile, mdvTab } from './tabs/mdv'
 import { TOOLS, drawPlan, planGroup, planResult, planUse, toolsTab } from './tabs/tools'
 import { USAGE, usageTab } from './tabs/usage'
 import { Rule, TabBar } from './widgets'
@@ -101,6 +101,11 @@ export const register: Register = on => {
     await update($, isOn, () => now)
     await $.store.set('isOn', now)
     return { text: now ? 'Dock shown.' : 'Dock hidden.' }
+  })
+
+  on('tool.run', { tool: 'mcp__dock__mdv_add_file' }, async ($, e) => {
+    const text = await mdvAddFile($, String((e as { path?: unknown }).path ?? '')).catch((err: unknown) => `mdv_add_file failed: ${String(err)}`)
+    return { result: text, content: [{ type: 'text', text }] }
   })
 
   on('session.compact', async ($, e, next) => {
