@@ -100,6 +100,10 @@ if (!blocks.length) {
 }
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mermaid-verify-'));
+// Ubuntu 23.10+ chặn user namespace không đặc quyền qua AppArmor, Chrome không dựng được
+// sandbox và chết ngay khi launch. Chỉ render file mermaid cục bộ nên tắt sandbox là chấp nhận được.
+const puppeteerCfg = path.join(tmpDir, 'puppeteer.json');
+fs.writeFileSync(puppeteerCfg, JSON.stringify({ args: ['--no-sandbox'] }));
 if (PNG_DIR) fs.mkdirSync(PNG_DIR, { recursive: true });
 let failCount = 0;
 const results = [];
@@ -111,7 +115,7 @@ blocks.forEach((b, i) => {
     ? path.join(PNG_DIR, `block-${i}.png`)
     : path.join(tmpDir, `block-${i}.svg`);
   fs.writeFileSync(mmdPath, b.code);
-  const res = spawnSync('mmdc', ['-i', mmdPath, '-o', outPath, '-s', '2'], {
+  const res = spawnSync('mmdc', ['-p', puppeteerCfg, '-i', mmdPath, '-o', outPath, '-s', '2'], {
     encoding: 'utf8',
     env: { ...process.env, PUPPETEER_EXECUTABLE_PATH: CHROME },
   });
