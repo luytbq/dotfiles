@@ -560,11 +560,15 @@ async function sendFeedback($: EngineInterface) {
   return `Sent ${total} comment(s) from ${found.length} file(s).`
 }
 
+// macOS opens a URL with open, Linux with xdg-open. The URL goes in as $1, so
+// the shell never parses it.
+const OPEN_URL = 'case "$(uname)" in Darwin) open "$1" ;; *) xdg-open "$1" ;; esac'
+
 async function openInBrowser($: EngineInterface, rel: string | undefined) {
   const base = await read($, urlAtom)
   if (!base) return
   const url = rel ? `${base}?path=${encodeURIComponent(rel)}` : base
-  await $.process.run(['xdg-open', url], { timeoutMs: 10_000 }).catch(() => undefined)
+  await $.process.run(['sh', '-c', OPEN_URL, 'sh', url], { timeoutMs: 10_000 }).catch(() => undefined)
 }
 
 async function render($: EngineInterface, ui: ElementTable): Promise<RenderNode> {
