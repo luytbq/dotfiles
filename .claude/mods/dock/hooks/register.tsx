@@ -3,13 +3,14 @@ import type { EngineInterface, PromptComposeSection, Register } from 'claude-cod
 
 import type { TabInfo, TabReplyOf, TabRequest } from './tab'
 import { LIMIT, limitTab } from './tabs/limit'
+import { MDV, mdvTab } from './tabs/mdv'
 import { TOOLS, drawPlan, planGroup, planResult, planUse, toolsTab } from './tabs/tools'
 import { USAGE, usageTab } from './tabs/usage'
 import { Rule, TabBar } from './widgets'
 
 // A new tab is a module under ./tabs: its TabInfo goes in TABS (the order drawn)
 // and its handler in a case of dispatch.
-const TABS: TabInfo[] = [USAGE, TOOLS, LIMIT]
+const TABS: TabInfo[] = [USAGE, TOOLS, LIMIT, MDV]
 
 async function dispatch($: EngineInterface, id: string, req: TabRequest): Promise<unknown> {
   switch (id) {
@@ -19,6 +20,8 @@ async function dispatch($: EngineInterface, id: string, req: TabRequest): Promis
       return toolsTab($, req)
     case LIMIT.id:
       return limitTab($, req)
+    case MDV.id:
+      return mdvTab($, req)
     default:
       return undefined
   }
@@ -98,6 +101,14 @@ export const register: Register = on => {
     await update($, isOn, () => now)
     await $.store.set('isOn', now)
     return { text: now ? 'Dock shown.' : 'Dock hidden.' }
+  })
+
+  on('session.compact', async ($, e, next) => {
+    const result = await next(e)
+    // a precompute installs nothing, and a subagent's compaction leaves the main conversation as it was
+    if (e.trigger === 'precompute' || e.agentId !== undefined || result.messages === undefined) return result
+    for (const tab of TABS) await ask($, tab.id, { kind: 'sessionCompact', result })
+    return result
   })
 
   // Transcript rows: the Tools tab decides whether each keeps the engine's drawing,

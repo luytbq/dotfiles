@@ -1,4 +1,4 @@
-import type { ElementTable, PromptComposeSection, RenderNode, ToolCallInput, ToolCallResult, TurnCompleteInput } from 'claude-code'
+import type { ElementTable, PromptComposeSection, RenderNode, SessionCompacted, ToolCallInput, ToolCallResult, TurnCompleteInput } from 'claude-code'
 
 export type Attention = 'none' | 'warn' | 'alert'
 
@@ -12,7 +12,8 @@ export type TabInfo = { id: string; title: string }
  * The engine takes one hook per event from a plugin, so a tab never hooks an
  * event itself: the dock hooks each once and asks every tab in turn, after the
  * engine has run, except toolCall, which is asked before and may deny;
- * toolResult is asked once the call has its result.
+ * toolResult is asked once the call has its result; sessionCompact once a
+ * compaction of the main conversation stands, with what it kept.
  */
 export type TabRequest =
   | { kind: 'summary' }
@@ -25,6 +26,7 @@ export type TabRequest =
   | { kind: 'toolResult'; e: ToolCallInput; result: ToolCallResult }
   | { kind: 'promptCompose' }
   | { kind: 'turnComplete'; e: TurnCompleteInput }
+  | { kind: 'sessionCompact'; result: SessionCompacted }
 
 /**
  * The answer to each request kind; a kind not listed answers nothing. summary

@@ -36,6 +36,9 @@ declare module 'claude-code' {
       toolsMode: ToolsMode
       toolsErrors: boolean
       toolsStats: ToolsStats
+      mdvPending: number
+      mdvUrl: string | null
+      mdvError: string | null
     }
   }
 }
