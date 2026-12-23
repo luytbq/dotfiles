@@ -15,6 +15,5 @@ Not kept: temp folders, anything under .claude, .agents, .backpass, .git or node
 Enable it on a new machine:
 
 ```sh
-claude plugin marketplace add ~/.claude/mods
-claude plugin install draft-keeper@luytbq-mods
+~/.claude/scripts/install-plugins.sh
 ```
