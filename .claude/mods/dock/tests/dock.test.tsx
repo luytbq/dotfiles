@@ -43,9 +43,12 @@ const iso = (ms: number) => new Date(NOW + ms).toISOString()
 
 // what the engine answers beneath the plugin
 function world(on: On, rateLimits: SessionRateLimit[] = [], percent = 16, stored?: Record<string, unknown>, hasMdv = true, files: Record<string, string> = {}) {
-  const now = { rateLimits, percent, hasMdv, sent: [] as string[], spawned: [] as string[][], clock: undefined as unknown as MockClock }
+  const now = { rateLimits, percent, hasMdv, sent: [] as string[], spawned: [] as string[][], ran: [] as string[][], clock: undefined as unknown as MockClock }
   // mdv on PATH, serving until the test ends
-  on('process.run', () => ({ value: { exitCode: now.hasMdv ? 0 : 1, stdout: now.hasMdv ? '/usr/bin/mdv\n  --title <t>\n' : '', stderr: '' } }) as never)
+  on('process.run', (_, e) => {
+    now.ran.push([...(e as { argv: string[] }).argv])
+    return { value: { exitCode: now.hasMdv ? 0 : 1, stdout: now.hasMdv ? '/usr/bin/mdv\n  --title <t>\n' : '', stderr: '' } } as never
+  })
   on('process.spawn', async function* (_: unknown, e: { argv: string[] }, next: { signal: AbortSignal }) {
     now.spawned.push([...e.argv])
     yield { stream: 'stdout', text: 'markdown-explorer serving /tmp/x\n  http://127.0.0.1:4321/\n' }
@@ -375,6 +378,20 @@ test('MDV names the browser tab after the first prompt and restarts mdv on the s
   expect(spawned[0]).toEqual(['mdv', '/tmp/mdv-chat/abcdef12', '--no-open', '--title', 'sửa lỗi refund'])
   await ui.input({ key: 'dock-mdv-title', text: 'refund' })
   expect(spawned[1]).toEqual(['mdv', '/tmp/mdv-chat/abcdef12', '--no-open', '--title', 'refund', '--port', '4321'])
+  await ui.unmount()
+})
+
+test('Mở mdv opens the latest reply with open on macOS and xdg-open elsewhere', async ($, on) => {
+  const { ran } = world(on, [], 16, undefined, true, { '/tmp/mdv-chat/abcdef12/001-1432.md': 'a', '/tmp/mdv-chat/abcdef12/002-1440.md': 'b' })
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'dock-tab-mdv' })
+  await ui.press({ key: 'dock-mdv-open' })
+  const argv = ran.at(-1)!
+  expect(argv.slice(0, 2)).toEqual(['sh', '-c'])
+  expect(argv[2]).toContain('Darwin) open "$1"')
+  expect(argv[2]).toContain('*) xdg-open "$1"')
+  expect(argv.at(-1)).toBe('http://127.0.0.1:4321/?path=002-1440.md')
   await ui.unmount()
 })
 
