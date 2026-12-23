@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { On, SessionRateLimit, SessionUsage } from 'claude-code'
+import type { MockClock, On, SessionRateLimit, SessionUsage } from 'claude-code'
 
 const NOW = Date.parse('2026-10-04T06:00:00Z')
 const MIN = 60_000
@@ -41,9 +41,33 @@ function usage(rateLimits: SessionRateLimit[], percent: number): SessionUsage {
 const iso = (ms: number) => new Date(NOW + ms).toISOString()
 
 // what the engine answers beneath the plugin
-function world(on: On, rateLimits: SessionRateLimit[] = [], percent = 16, stored?: Record<string, unknown>) {
-  const now = { rateLimits, percent }
-  mock.clock(on, { now: NOW })
+function world(on: On, rateLimits: SessionRateLimit[] = [], percent = 16, stored?: Record<string, unknown>, hasMdv = true, files: Record<string, string> = {}) {
+  const now = { rateLimits, percent, sent: [] as string[], clock: undefined as unknown as MockClock }
+  // mdv on PATH, serving until the test ends
+  on('process.run', () => ({ value: { exitCode: hasMdv ? 0 : 1, stdout: hasMdv ? '/usr/bin/mdv\n' : '', stderr: '' } }) as never)
+  on('process.spawn', async function* () {
+    yield { stream: 'stdout', text: 'markdown-explorer serving /tmp/x\n  http://127.0.0.1:4321/\n' }
+    await new Promise(() => undefined)
+  } as never)
+  on('session.id', () => ({ value: 'abcdef1234567890' }))
+  // files: path to text, the session folder's reply files among them
+  on('fs.write', (_, e) => {
+    const w = e as { path: string; content: string }
+    files[w.path] = w.content
+    return { value: undefined } as never
+  })
+  on('fs.read', (_, e) => {
+    const text = files[(e as { path: string }).path]
+    if (text === undefined) throw new Error('ENOENT')
+    return { value: text } as never
+  })
+  on('fs.list', () =>
+    ({
+      value: Object.keys(files)
+        .filter(f => /^\/tmp\/mdv-chat\/[^/]+\/[^/.][^/]*$/.test(f))
+        .map(f => ({ name: f.slice(f.lastIndexOf('/') + 1) })),
+    }) as never)
+  now.clock = mock.clock(on, { now: NOW })
   if (stored) {
     on('store.get', (_, e) => ({ value: stored[e.key] }))
     on('store.set', (_, e) => {
@@ -60,7 +84,10 @@ function world(on: On, rateLimits: SessionRateLimit[] = [], percent = 16, stored
   on('ui.status', () => ({ value: undefined }))
   // a Bash call of `boom` stands for a tool that reports an error
   on('tool.call', (_, e) => ((e as { command?: string }).command === 'boom' ? { result: {}, isError: true } : { result: {} }) as never)
-  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('prompt.submit', (_, e) => {
+    now.sent.push(e.text)
+    return { text: e.text }
+  })
   on('prompt.compose', () => ({ sections: [] }))
   on('turn.complete', () => ({ text: '' }))
   return now
@@ -107,7 +134,10 @@ test('pressing a tab switches the content, and the arrows cycle', async ($, on) 
   expect(await ui.find({ type: 'Text', text: 'Lines' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Context' })).toBeUndefined()
   await ui.press({ key: 'dock-next' })
+  expect(await ui.find({ key: 'dock-mdv-open' })).toBeDefined()
+  await ui.press({ key: 'dock-next' })
   expect(await ui.find({ type: 'Text', text: 'Context' })).toBeDefined()
+  await ui.press({ key: 'dock-prev' })
   await ui.press({ key: 'dock-prev' })
   expect(await ui.find({ type: 'Text', text: 'Lines' })).toBeDefined()
   await ui.unmount()
@@ -274,4 +304,40 @@ test('the summary counts main-transcript calls and alerts on a failed one', asyn
   expect(await band.find({ type: 'Text', text: ' ≡ 2 · 1 failed ' })).toBeDefined()
   expect(await band.find({ type: 'Text', text: '✖ ' })).toBeDefined()
   await band.unmount()
+})
+
+test('the MDV tab turns red and links the install when mdv is not on PATH', async ($, on) => {
+  world(on, [], 16, undefined, false)
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'dock-tab-mdv' })
+  expect(await ui.find({ type: 'Text', text: 'mdv is not on PATH' })).toBeDefined()
+  expect(await ui.find({ type: 'Link' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '✖ ' })).toBeDefined()
+  expect(await ui.find({ key: 'dock-mdv-open' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('MDV sends the latest reply comments without a heading and a general remark without a quote', async ($, on) => {
+  const files: Record<string, string> = {
+    '/tmp/mdv-chat/abcdef12/001-1600.md': 'Cũ\n',
+    '/tmp/mdv-chat/abcdef12/.orig/001-1600.md': 'Cũ\n',
+    '/tmp/mdv-chat/abcdef12/002-1610.md':
+      'Phương án A dùng tool X\n<!-- [markdown-explorer-comment] on "tool X": đổi sang tool Y -->\n\n---\n\nNhận xét chung (bôi đen dòng này để comment)\n<!-- [markdown-explorer-comment] on "Nhận xét chung": ổn -->\n',
+    '/tmp/mdv-chat/abcdef12/.orig/002-1610.md': 'Phương án A dùng tool X\n\n---\n\nNhận xét chung (bôi đen dòng này để comment)\n',
+  }
+  const { sent, clock } = world(on, [], 16, undefined, true, files)
+  await $.session.start(START)
+  await clock.advance(2500)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'dock-tab-mdv' })
+  await ui.press({ key: 'dock-mdv-send' })
+  await clock.advance(10)
+  const text = sent.at(-1) ?? ''
+  expect(text).toContain('1. "tool X" --> đổi sang tool Y')
+  expect(text).toContain('Nhận xét chung: ổn')
+  expect(text).not.toContain('Về câu trả lời')
+  expect(text).not.toContain('sửa thẳng')
+  expect(files['/tmp/mdv-chat/abcdef12/002-1610.md']).not.toContain('markdown-explorer-comment')
+  await ui.unmount()
 })
