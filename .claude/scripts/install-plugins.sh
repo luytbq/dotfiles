@@ -19,6 +19,7 @@ PLUGINS=(
   jdtls-lsp@claude-plugins-official
   frontend-design@claude-plugins-official
   dock@luytbq-mods
+  draft-keeper@luytbq-mods
 )
 
 for m in "${MARKETPLACES[@]}"; do
