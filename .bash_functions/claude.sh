@@ -1,61 +1,61 @@
 cl(){
-    local ext=""
+    local ext=()
     local args=()
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
             -d|--danger)
-                ext="$ext --dangerously-skip-permissions"
+                ext+=(--dangerously-skip-permissions)
                 shift
                 ;;
             -r|--resume)
                 [[ -z "$2" ]] && { echo "Error: --resume requires a value" >&2; return 1; }
-                ext="$ext --resume $2"
+                ext+=(--resume "$2")
                 shift 2
                 ;;
             -c|--continue)
-                ext="$ext --continue"
+                ext+=(--continue)
                 shift
                 ;;
             -m|--model)
                 [[ -z "$2" ]] && { echo "Error: --model requires a value" >&2; return 1; }
-                ext="$ext --model $2"
+                ext+=(--model "$2")
                 shift 2
                 ;;
             -p|--print)
-                ext="$ext --print"
+                ext+=(--print)
                 shift
                 ;;
             -e|--effort)
                 [[ -z "$2" ]] && { echo "Error: --effort requires a value" >&2; return 1; }
-                ext="$ext --effort $2"
+                ext+=(--effort "$2")
                 shift 2
                 ;;
             --perm|--permission-mode)
                 [[ -z "$2" ]] && { echo "Error: --permission-mode requires a value" >&2; return 1; }
-                ext="$ext --permission-mode $2"
+                ext+=(--permission-mode "$2")
                 shift 2
                 ;;
             --budget)
                 [[ -z "$2" ]] && { echo "Error: --budget requires a value" >&2; return 1; }
-                ext="$ext --max-budget-usd $2"
+                ext+=(--max-budget-usd "$2")
                 shift 2
                 ;;
             --debug)
                 if [[ -n "$2" && "$2" != -* ]]; then
-                    ext="$ext --debug $2"
+                    ext+=(--debug "$2")
                     shift 2
                 else
-                    ext="$ext --debug"
+                    ext+=(--debug)
                     shift
                 fi
                 ;;
             --json)
-                ext="$ext --output-format json"
+                ext+=(--output-format json)
                 shift
                 ;;
             --bare)
-                ext="$ext --bare"
+                ext+=(--bare)
                 shift
                 ;;
             -h|--help)
@@ -113,6 +113,6 @@ EOF
         esac
     done
 
-    echo "claude${ext}${args:+ ${args[*]}}"
-    claude $ext "${args[@]}"
+    echo "claude${ext:+ ${ext[*]}}${args:+ ${args[*]}}"
+    claude "${ext[@]}" "${args[@]}"
 }
