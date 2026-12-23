@@ -24,53 +24,73 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
 
-      # 3. Determine source branch and commit message; set SKIP if needed
-      - name: Determine branch and check skip markers
-        id: check
+      # 3. Copy every commit of this push onto the other branch, oldest first
+      - name: Cherry-pick pushed commits onto the other branch
+        env:
+          BEFORE: ${{ github.event.before }}
+          SOURCE: ${{ github.ref_name }}
         run: |
-          BRANCH=${GITHUB_REF#refs/heads/}
-          echo "Source branch is '$BRANCH'"
-          # Read the latest commit message on this branch
-          MSG="$(git log -1 --pretty=%B)"
-          echo "Commit message: $MSG"
-          # Check for skip markers in the commit message
-          if echo "$MSG" | grep -q "\[do not auto cherry-pick\]"; then
-            echo "SKIP=true" >> $GITHUB_ENV
-            echo "Marked with #do not auto cherry-pick#, skipping."
-          elif echo "$MSG" | grep -q "\[cherry-picked\]"; then
-            echo "SKIP=true" >> $GITHUB_ENV
-            echo "Already marked [cherry-picked], skipping."
+          if [ "$SOURCE" = "mac" ]; then TARGET=linux; else TARGET=mac; fi
+
+          # A new or force-pushed branch has no usable starting point: take the last commit only
+          if git merge-base --is-ancestor "$BEFORE" "$GITHUB_SHA" 2>/dev/null; then
+            RANGE="$BEFORE..$GITHUB_SHA"
           else
-            echo "SKIP=false" >> $GITHUB_ENV
-          fi
-          # Decide target branch: if pushed to mac, target linux; else target mac
-          if [ "$BRANCH" == "mac" ]; then
-            echo "TARGET=linux" >> $GITHUB_ENV
-          else
-            echo "TARGET=mac" >> $GITHUB_ENV
+            RANGE="$GITHUB_SHA~1..$GITHUB_SHA"
           fi
 
-      # 4. Only proceed if not skipped
-      - name: Fetch branches (skip if marked)
-        if: env.SKIP != 'true'
-        run: git fetch origin
+          COMMITS=""
+          for c in $(git rev-list --reverse --no-merges "$RANGE"); do
+            if git log -1 --pretty=%B "$c" | grep -qE '\[(do not auto cherry-pick|cherry-picked)\]'; then
+              echo "Skipping marked commit: $(git log -1 --pretty='%h %s' "$c")"
+            else
+              COMMITS="$COMMITS $c"
+            fi
+          done
+          if [ -z "$COMMITS" ]; then
+            echo "Nothing to cherry-pick"
+            exit 0
+          fi
 
-      - name: Switch to target branch
-        if: env.SKIP != 'true'
-        run: |
-          echo "Checking out target branch '${{ env.TARGET }}'"
-          # Try checking out the branch; if it doesn't exist locally, create it from origin
-          git checkout "${{ env.TARGET }}" || git checkout -b "${{ env.TARGET }}" "origin/${{ env.TARGET }}"
-          # Pull latest (in case remote has new commits)
-          git pull origin "${{ env.TARGET }}"
+          # Another run may push to the target between our fetch and our push, so a
+          # rejected push starts over from the new tip of the target
+          PUSHED=false
+          for attempt in 1 2 3 4 5; do
+            git fetch origin "$TARGET"
+            git checkout -q -B "$TARGET" "origin/$TARGET"
+            STOPPED_AT=""
+            for c in $COMMITS; do
+              # GITHUB_TOKEN is not allowed to push changes to workflow files
+              if git diff-tree --no-commit-id --name-only -r "$c" | grep -q '^\.github/workflows/'; then
+                echo "$c changes a workflow file, which this action cannot push"
+                STOPPED_AT=$c
+                break
+              fi
+              if ! git cherry-pick "$c"; then
+                if git diff --quiet HEAD; then
+                  echo "Already on $TARGET: $c"
+                  git cherry-pick --skip
+                  continue
+                fi
+                git cherry-pick --abort
+                STOPPED_AT=$c
+                break
+              fi
+              git commit -q --amend -m "[cherry-picked] $(git log -1 --pretty=%B "$c")"
+            done
+            if git push origin "HEAD:$TARGET"; then
+              PUSHED=true
+              break
+            fi
+            echo "Push attempt $attempt rejected"
+            sleep $((attempt * 2))
+          done
 
-      - name: Cherry-pick commit onto target branch
-        if: env.SKIP != 'true'
-        run: |
-          echo "Cherry-picking commit $GITHUB_SHA onto '${{ env.TARGET }}'"
-          git cherry-pick "$GITHUB_SHA"
-          # Amend the commit message to tag it as cherry-picked
-          ORIGINAL_MSG="$(git log -1 --pretty=%B)"
-          git commit --amend -m "[cherry-picked] $ORIGINAL_MSG"
-          # Push the new cherry-picked commit back to the target branch
-          git push origin HEAD:"${{ env.TARGET }}"
+          if [ "$PUSHED" != "true" ]; then
+            echo "::error::Could not push to $TARGET"
+            exit 1
+          fi
+          if [ -n "$STOPPED_AT" ]; then
+            echo "::error::Stopped at $(git log -1 --pretty='%h %s' "$STOPPED_AT"); it and the later commits of this push are not on $TARGET"
+            exit 1
+          fi
