@@ -17,30 +17,22 @@ operation goes through the dotfiles command, which takes the same arguments as g
    wait for the user.
 4. Commits follow the commit skill: same message format, and the push happens in the same
    turn.
-5. Push one commit per push, and wait for its action to finish before the next. A GitHub
-   action cherry-picks each pushed commit onto the other branch, so several commits in one
-   push are not all picked. Push them oldest first, one at a time:
+5. After a push to mac or linux, wait for the sync action. It cherry-picks every commit of
+   the push onto the other branch, oldest first, so several commits can go in one push:
 
    ```
-   for c in $(dotfiles rev-list --reverse @{u}..HEAD); do
-     dotfiles push origin "${c}:refs/heads/$(dotfiles branch --show-current)" || break
-     run=
-     for i in $(seq 15); do
-       run=$(gh run list -R luytbq/dotfiles --commit "$c" --json databaseId --jq '.[0].databaseId // empty')
-       [ -n "$run" ] && break
-       sleep 2
-     done
-     [ -n "$run" ] && gh run watch "$run" -R luytbq/dotfiles --exit-status || break
-   done
+   gh run list -R luytbq/dotfiles --commit "$(dotfiles rev-parse HEAD)"
+   gh run watch <run id> -R luytbq/dotfiles --exit-status
    ```
 
-   Two reasons behind the loop: actions that run at the same time race to push the other
-   branch, and the loser drops its commit, which makes later commits on the same files
-   conflict; and zsh reads "$c:r" as a modifier, so the braces in "${c}:refs" are required.
+   The run takes a few seconds to appear in the list. If it fails, its log names the commit
+   it stopped at; that commit and the later ones of the push are missing on the other
+   branch. Cherry-pick them there in order, in a temporary clone rather than the home
+   directory, before anything else touches the same files. Prefix each message with
+   [cherry-picked] so the action does not send it back.
 
-   If an action fails, stop pushing and cherry-pick its commit onto the other branch before
-   anything else touches the same files. Prefix that commit message with [cherry-picked] so
-   the action does not send it back.
+   The action cannot push a commit that changes .github/workflows. Commit such a change on
+   its own with the marker from rule 6, then cherry-pick it onto the other branch by hand.
 
 6. When the user says "do not auto cherry-pick", the commit message body must contain the
    exact line [do not auto cherry-pick], so the action skips that commit.
