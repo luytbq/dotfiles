@@ -25,6 +25,11 @@ export type ToolsMode = 'full' | 'compact' | 'hidden'
 /** byTool counts the main transcript's calls this session */
 export type ToolsStats = { byTool: Record<string, number>; failedThisTurn: number }
 
+/** synced: the copy follows its source; diverged: the source changed under unsent comments; missing: the source is gone */
+export type FileStatus = 'synced' | 'diverged' | 'missing'
+/** a markdown file under review in mdv beside the replies: its copy's name in files/ and its source */
+export type MdvFile = { name: string; source: string; status: FileStatus }
+
 declare module 'claude-code' {
   interface PluginState {
     dock: {
@@ -39,6 +44,9 @@ declare module 'claude-code' {
       mdvPending: number
       mdvUrl: string | null
       mdvError: string | null
+      mdvTitle: string | null
+      mdvTitleOk: boolean
+      mdvFiles: MdvFile[]
     }
   }
 }

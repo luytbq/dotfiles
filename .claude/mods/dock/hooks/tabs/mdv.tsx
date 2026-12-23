@@ -1,10 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { ElementTable, EngineInterface, RenderNode } from 'claude-code'
 
+import type { FileStatus, MdvFile } from '../../types'
 import type { TabInfo, TabRequest } from '../tab'
-import { MUTED, RED } from '../widgets'
+import { AMBER, MUTED, RED } from '../widgets'
 
 const MARK = '[markdown-explorer-comment]'
+// A comment is a whole line mdv writes; the marker quoted inside prose is text.
+const COMMENT_LINE = /^\s*<!-- \[markdown-explorer-comment\]/
+const isComment = (line: string) => COMMENT_LINE.test(line)
 // mdv skips dot folders, so the originals stay out of its explorer.
 const ORIG = '.orig'
 const REPLY = /^(\d{3,})-(\d{4})\.md$/
@@ -15,14 +19,35 @@ const GENERAL = 'Nhận xét chung (bôi đen dòng này để comment)'
 const FOOTER = `\n\n---\n\n${GENERAL}\n`
 // Names of reply files a compaction took out of the main conversation.
 const COMPACTED = 'compacted.json'
+// The browser tab's name for this session: { title, isFallback }.
+const TITLE = 'title.json'
+const TITLE_MAX = 20
+// Other markdown files under review: copies in files/, originals in .orig/files/,
+// and the manifest that alone says which source each copy follows.
+const FILES = 'files'
+const MANIFEST = 'files.json'
+const MARKDOWN = /\.(md|markdown)$/i
+// What a Write or Edit adds by itself: any markdown in the task store, or one
+// named like a working document.
+const AUTO_DIR = '/projects/onepay/tasks/'
+const AUTO_NAME = /(plan|notes?|spec|dev-analysis|proposal|todo)[^/]*$/i
+const EDIT_TOOLS = ['Write', 'Edit', 'MultiEdit']
+const STATUS_LABEL: Record<FileStatus, string> = { synced: 'đồng bộ', diverged: 'lệch bản gốc', missing: 'mất bản gốc' }
 
 const pendingAtom = atom({ plugin: 'dock', key: 'mdvPending' } as const, 0)
 const urlAtom = atom({ plugin: 'dock', key: 'mdvUrl' } as const, null as string | null)
 const errorAtom = atom({ plugin: 'dock', key: 'mdvError' } as const, null as string | null)
+const titleAtom = atom({ plugin: 'dock', key: 'mdvTitle' } as const, null as string | null)
+// false while mdv is older than --title (markdown-explorer 0.1.15)
+const titleOkAtom = atom({ plugin: 'dock', key: 'mdvTitleOk' } as const, false)
+const filesAtom = atom({ plugin: 'dock', key: 'mdvFiles' } as const, [] as MdvFile[])
 
 // module scope: a reload restarts mdv and finds the last reply again from disk
 let dir = ''
 let lastAnswer = ''
+let child: { return?: (value?: undefined) => unknown } | null = null
+let isRestarting = false
+let isTicking = false
 
 export const MDV: TabInfo = { id: 'mdv', title: 'MDV' }
 
@@ -31,8 +56,15 @@ export async function mdvTab($: EngineInterface, req: TabRequest): Promise<unkno
     case 'sessionStart':
       return start($)
     case 'turnComplete':
-      if (req.e.agentId === undefined && req.e.answer.trim() !== '') await saveReply($, req.e.answer)
+      if (req.e.agentId !== undefined) return
+      if (req.e.answer.trim() !== '') await saveReply($, req.e.answer)
+      return replaceFallbackTitle($)
+    case 'toolResult': {
+      if (!EDIT_TOOLS.includes(req.e.tool) || req.result.isError) return
+      const path = (req.e as { file_path?: string }).file_path
+      if (path && MARKDOWN.test(path) && (path.includes(AUTO_DIR) || AUTO_NAME.test(path))) await addFile($, path, 'auto')
       return
+    }
     case 'sessionCompact':
       return markCompacted($, req.result.messages.map(m => m.text))
     case 'summary': {
@@ -50,17 +82,78 @@ export async function mdvTab($: EngineInterface, req: TabRequest): Promise<unkno
   }
 }
 
-async function start($: EngineInterface) {
+// Finds mdv on PATH and what it supports; false, with the tab in error, when it is missing.
+async function probeMdv($: EngineInterface): Promise<boolean> {
   const found = await $.process.run(['sh', '-c', 'command -v mdv'], { timeoutMs: 5000 }).catch(() => null)
   if (!found || found.exitCode !== 0) {
     await update($, errorAtom, () => 'mdv is not on PATH')
-    return
+    return false
   }
   await update($, errorAtom, () => null)
+  const help = await $.process.run(['mdv', '--help'], { timeoutMs: 5000 }).catch(() => null)
+  await update($, titleOkAtom, () => help?.stdout.includes('--title') ?? false)
+  return true
+}
+
+async function start($: EngineInterface) {
+  if (!(await probeMdv($))) return
   const root = await sessionDir($)
   await $.fs.write(`${root}/${ORIG}/.keep`, '')
+  await update($, titleAtom, () => null)
+  const saved = await readTitle($)
+  const title = saved?.title ?? (await defaultTitle($)).title
+  if (!saved) await writeTitle($, await defaultTitle($))
+  await update($, titleAtom, () => title)
   startServer($, root)
-  $.clock.every(2000, () => void refreshPending($))
+  await $.tool.register({
+    name: 'mdv_add_file',
+    description:
+      "Add a markdown file you wrote (plan, notes, proposal) to the user's review in mdv, so they can comment on it. Files in the task store or named plan/notes/spec are added by themselves.",
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Path of the .md file' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  })
+  const tracked = views(await readManifest($))
+  await update($, filesAtom, () => tracked)
+  startTicking($)
+}
+
+function startTicking($: EngineInterface) {
+  if (isTicking) return
+  isTicking = true
+  $.clock.every(2000, () => void tick($))
+}
+
+// After mdv itself was updated: probe it again and restart it on the same port,
+// so the session serves the new version without a restart of Claude Code.
+async function reloadMdv($: EngineInterface): Promise<string> {
+  const wasRunning = (await read($, urlAtom)) !== null
+  if (!(await probeMdv($))) {
+    if (wasRunning) {
+      isRestarting = true
+      await Promise.resolve(child?.return?.(undefined)).catch(() => undefined)
+      isRestarting = false
+      await update($, urlAtom, () => null)
+    }
+    return 'mdv is not on PATH'
+  }
+  if (wasRunning) await restartServer($)
+  else await start($)
+  const version = await $.process.run(['mdv', '--version'], { timeoutMs: 5000 }).catch(() => null)
+  return `mdv reloaded${version?.stdout.trim() ? ` (${version.stdout.trim()})` : ''}`
+}
+
+async function tick($: EngineInterface) {
+  await syncFiles($)
+  await refreshPending($)
+}
+
+/** mcp__dock__mdv_add_file: the dock's tool.run hook for it lands here. */
+export async function mdvAddFile($: EngineInterface, path: string): Promise<string> {
+  return addFile($, path, 'ai')
 }
 
 async function sessionDir($: EngineInterface) {
@@ -78,12 +171,19 @@ async function replyFiles($: EngineInterface) {
 
 // mdv picks its own port; the URL is read from what it prints. The spawn loop
 // is the child's life, so mdv stops with the session or a reload of the mod.
-function startServer($: EngineInterface, root: string) {
+// A restart passes the old port, so an open tab only needs a reload.
+function startServer($: EngineInterface, root: string, port?: string) {
   void (async () => {
     let out = ''
     let isFound = false
     try {
-      for await (const { text } of $.process.spawn({ argv: ['mdv', root, '--no-open'] })) {
+      const title = await read($, titleAtom)
+      const argv = ['mdv', root, '--no-open']
+      if (title && (await read($, titleOkAtom))) argv.push('--title', title)
+      if (port) argv.push('--port', port)
+      const stream = $.process.spawn({ argv })
+      child = stream as unknown as { return?: (value?: undefined) => unknown }
+      for await (const { text } of stream) {
         if (isFound) continue
         out += text
         const m = /http:\/\/127\.0\.0\.1:\d+\//.exec(out)
@@ -95,9 +195,169 @@ function startServer($: EngineInterface, root: string) {
     } catch (err) {
       out += String(err)
     }
+    if (isRestarting) return
     await update($, urlAtom, () => null)
+    if (port && !isFound) return startServer($, root)
     await update($, errorAtom, () => `mdv stopped: ${out.trim().slice(-200) || 'no output'}`)
-  })()
+  })().catch(() => undefined) // the module unloading ends the loop with no state left to write
+}
+
+async function restartServer($: EngineInterface) {
+  const port = /:(\d+)\//.exec((await read($, urlAtom)) ?? '')?.[1]
+  isRestarting = true
+  await Promise.resolve(child?.return?.(undefined)).catch(() => undefined)
+  isRestarting = false
+  startServer($, await sessionDir($), port)
+}
+
+type Title = { title: string; isFallback: boolean }
+
+async function readTitle($: EngineInterface): Promise<Title | null> {
+  const raw = await $.fs.read(`${await sessionDir($)}/${ORIG}/${TITLE}`).catch(() => null)
+  if (raw === null) return null
+  try {
+    return JSON.parse(raw) as Title
+  } catch {
+    return null
+  }
+}
+
+async function writeTitle($: EngineInterface, t: Title) {
+  await $.fs.write(`${await sessionDir($)}/${ORIG}/${TITLE}`, JSON.stringify(t))
+}
+
+// The words of the session's first prompt, cut at a word to TITLE_MAX
+// characters; before any prompt, the session folder's name.
+async function defaultTitle($: EngineInterface): Promise<Title> {
+  const rows = await $.session.messages().catch(() => ({ deny: 'unread' }) as const)
+  const first = 'deny' in rows ? undefined : rows.find(r => r.role === 'user' && r.text.trim() !== '' && !r.toolResults?.length)
+  const words = (first?.text ?? '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().split(' ')
+  let title = ''
+  for (const w of words) {
+    if ((title + ' ' + w).trim().length > TITLE_MAX) break
+    title = (title + ' ' + w).trim()
+  }
+  if (title === '' && words[0]) title = words[0].slice(0, TITLE_MAX)
+  return title ? { title, isFallback: false } : { title: dir.slice(dir.lastIndexOf('/') + 1), isFallback: true }
+}
+
+async function setTitle($: EngineInterface, title: string) {
+  const t = title.trim() ? { title: title.trim().slice(0, 60), isFallback: false } : await defaultTitle($)
+  await writeTitle($, t)
+  await update($, titleAtom, () => t.title)
+  if (await read($, titleOkAtom)) await restartServer($)
+}
+
+async function replaceFallbackTitle($: EngineInterface) {
+  if (!(await readTitle($))?.isFallback) return
+  const t = await defaultTitle($)
+  if (t.isFallback) return
+  await writeTitle($, t)
+  await update($, titleAtom, () => t.title)
+  if (await read($, titleOkAtom)) await restartServer($)
+}
+
+type Tracked = MdvFile & { by: 'auto' | 'ai' | 'user'; addedAt: number; mtimeMs: number; size: number }
+
+async function readManifest($: EngineInterface): Promise<Tracked[]> {
+  const raw = await $.fs.read(`${await sessionDir($)}/${ORIG}/${MANIFEST}`).catch(() => '[]')
+  try {
+    return JSON.parse(raw) as Tracked[]
+  } catch {
+    return []
+  }
+}
+
+async function writeManifest($: EngineInterface, files: Tracked[]) {
+  await $.fs.write(`${await sessionDir($)}/${ORIG}/${MANIFEST}`, JSON.stringify(files, null, 1))
+  await update($, filesAtom, () => views(files))
+}
+
+const views = (files: Tracked[]): MdvFile[] => files.map(({ name, source, status }) => ({ name, source, status }))
+
+async function addFile($: EngineInterface, path: string, by: Tracked['by']): Promise<string> {
+  if (await read($, errorAtom)) return 'mdv is not running'
+  const st = await $.fs.stat(path.trim(), { resolve: true }).catch(() => null)
+  if (!st || st.kind !== 'file') return `Not a file: ${path}`
+  const source = st.realPath ?? path.trim()
+  if (!MARKDOWN.test(source)) return `Not markdown: ${source}`
+  const root = await sessionDir($)
+  if (source.startsWith(`${root}/`)) return 'Already a file of this review'
+  const files = await readManifest($)
+  const known = files.find(f => f.source === source)
+  if (known) {
+    // a Write or Edit on a tracked file: look at it on the next tick
+    known.mtimeMs = 0
+    await writeManifest($, files)
+    return `Already under review: files/${known.name}`
+  }
+
+  const base = source.slice(source.lastIndexOf('/') + 1)
+  const dot = base.lastIndexOf('.')
+  let name = base
+  for (let n = 2; files.some(f => f.name === name); n++) name = `${base.slice(0, dot)}-${n}${base.slice(dot)}`
+  const body = `${(await $.fs.read(source)).trimEnd()}${FOOTER}`
+  await $.fs.write(`${root}/${ORIG}/${FILES}/${name}`, body)
+  await $.fs.write(`${root}/${FILES}/${name}`, body)
+  files.push({ name, source, status: 'synced', by, addedAt: await $.clock.now(), mtimeMs: st.mtimeMs, size: st.size })
+  await writeManifest($, files)
+  return `Added to review: files/${name}`
+}
+
+async function removeFile($: EngineInterface, name: string) {
+  const root = await sessionDir($)
+  await $.fs.remove(`${root}/${FILES}/${name}`).catch(() => undefined)
+  await $.fs.remove(`${root}/${ORIG}/${FILES}/${name}`).catch(() => undefined)
+  await writeManifest($, (await readManifest($)).filter(f => f.name !== name))
+}
+
+// Each changed source takes exactly one road: a copy with nothing unsent is
+// replaced, a copy with comments or edits waits (diverged), a source gone is
+// marked missing. The copy is written only at the version just read, so a save
+// in mdv between the read and the write wins and the next tick decides again.
+async function syncFiles($: EngineInterface) {
+  const root = await sessionDir($)
+  const files = await readManifest($)
+  let isChanged = false
+  for (const f of files) {
+    const st = await $.fs.stat(f.source).catch(() => null)
+    if (!st || st.kind !== 'file') {
+      if (f.status !== 'missing') {
+        f.status = 'missing'
+        isChanged = true
+      }
+      continue
+    }
+    if (st.mtimeMs === f.mtimeMs && st.size === f.size && f.status === 'synced') continue
+    const copyPath = `${root}/${FILES}/${f.name}`
+    const origPath = `${root}/${ORIG}/${FILES}/${f.name}`
+    const source = (await $.fs.read(f.source)).trimEnd()
+    const orig = await $.fs.read(origPath).catch(() => '')
+    if (stripFooter(orig) === source) {
+      Object.assign(f, { status: 'synced', mtimeMs: st.mtimeMs, size: st.size })
+      isChanged = true
+      continue
+    }
+    const copyStat = await $.fs.stat(copyPath).catch(() => null)
+    const copy = await $.fs.read(copyPath).catch(() => null)
+    if (copy !== null && copy !== orig) {
+      if (f.status !== 'diverged') {
+        f.status = 'diverged'
+        isChanged = true
+      }
+      continue
+    }
+    const body = `${source}${FOOTER}`
+    const written =
+      copyStat?.version === undefined
+        ? (await $.fs.write(copyPath, body), true)
+        : (await $.fs.write(copyPath, body, { ifVersion: copyStat.version })).isSet
+    if (!written) continue
+    await $.fs.write(origPath, body)
+    Object.assign(f, { status: 'synced', mtimeMs: st.mtimeMs, size: st.size })
+    isChanged = true
+  }
+  if (isChanged) await writeManifest($, files)
 }
 
 async function saveReply($: EngineInterface, answer: string) {
@@ -145,7 +405,7 @@ async function markCompacted($: EngineInterface, kept: string[]) {
 }
 
 function withoutComments(src: string) {
-  return src.split('\n').filter(l => !l.includes(MARK))
+  return src.split('\n').filter(l => !isComment(l))
 }
 
 // Lines removed and added between two versions, by longest common subsequence.
@@ -191,30 +451,49 @@ function parseComment(line: string) {
   return `"${quote}" --> ${remark}`
 }
 
-type Feedback = { name: string; general: string[]; comments: string[]; edits: string[]; clean: string; opening: string }
+type Feedback = {
+  name: string
+  /** the tracked file's source; absent for a reply */
+  source?: string
+  isMissing?: boolean
+  general: string[]
+  comments: string[]
+  edits: string[]
+  clean: string
+  opening: string
+}
+
+async function feedbackOf($: EngineInterface, name: string, path: string, origPath: string): Promise<Feedback | null> {
+  const src = await $.fs.read(path).catch(() => null)
+  if (src === null) return null
+  const orig = await $.fs.read(origPath).catch(() => null)
+  const lines = src.split('\n')
+  const footerAt = lines.findIndex(l => l.trim() === GENERAL)
+  const general: string[] = []
+  const comments: string[] = []
+  lines.forEach((l, k) => {
+    if (!isComment(l)) return
+    if (footerAt !== -1 && k > footerAt) general.push(parseRemark(l))
+    else comments.push(parseComment(l))
+  })
+  const kept = withoutComments(src)
+  const edits = orig === null ? [] : lineDiff(withoutComments(orig), kept)
+  if (general.length === 0 && comments.length === 0 && edits.length === 0) return null
+  const first = (orig ?? src).split('\n').find(l => l.trim() !== '') ?? ''
+  const opening = first.replace(/[#*`>_]/g, '').trim().slice(0, 50)
+  return { name, general, comments, edits, clean: kept.join('\n'), opening }
+}
 
 async function collect($: EngineInterface): Promise<Feedback[]> {
   const root = await sessionDir($)
   const found: Feedback[] = []
   for (const name of await replyFiles($)) {
-    const src = await $.fs.read(`${root}/${name}`).catch(() => null)
-    if (src === null) continue
-    const orig = await $.fs.read(`${root}/${ORIG}/${name}`).catch(() => null)
-    const lines = src.split('\n')
-    const footerAt = lines.findIndex(l => l.trim() === GENERAL)
-    const general: string[] = []
-    const comments: string[] = []
-    lines.forEach((l, k) => {
-      if (!l.includes(MARK)) return
-      if (footerAt !== -1 && k > footerAt) general.push(parseRemark(l))
-      else comments.push(parseComment(l))
-    })
-    const kept = withoutComments(src)
-    const edits = orig === null ? [] : lineDiff(withoutComments(orig), kept)
-    if (general.length === 0 && comments.length === 0 && edits.length === 0) continue
-    const first = (orig ?? src).split('\n').find(l => l.trim() !== '') ?? ''
-    const opening = first.replace(/[#*`>_]/g, '').trim().slice(0, 50)
-    found.push({ name, general, comments, edits, clean: kept.join('\n'), opening })
+    const f = await feedbackOf($, name, `${root}/${name}`, `${root}/${ORIG}/${name}`)
+    if (f) found.push(f)
+  }
+  for (const t of await readManifest($)) {
+    const f = await feedbackOf($, t.name, `${root}/${FILES}/${t.name}`, `${root}/${ORIG}/${FILES}/${t.name}`)
+    if (f) found.push({ ...f, source: t.source, isMissing: t.status === 'missing' })
   }
   return found
 }
@@ -236,27 +515,41 @@ async function sendFeedback($: EngineInterface) {
   const compacted = new Set(await readCompacted($))
   const latest = (await replyFiles($)).at(-1)
   // Claude reads an unheaded group as about the reply it just wrote.
-  const isLatestOnly = found.length === 1 && found[0]!.name === latest && !compacted.has(latest)
+  const isLatestOnly = found.length === 1 && !found[0]!.source && found[0]!.name === latest && !compacted.has(latest)
   const hasEdits = found.some(f => f.edits.length > 0)
+  const hasFiles = found.some(f => f.source)
 
   const parts = [
-    'Comment của tôi trên các câu trả lời của bạn. Mỗi dòng "quote" --> comment: quote trích từ câu trả lời của bạn, đã bỏ định dạng, đoạn dài rút thành đầu … cuối; comment là việc cần làm hoặc câu hỏi về đoạn đó.' +
+    (hasFiles
+      ? 'Comment của tôi trên các câu trả lời và file của bạn. Mỗi dòng "quote" --> comment: quote trích từ câu trả lời hoặc file ở tiêu đề nhóm, '
+      : 'Comment của tôi trên các câu trả lời của bạn. Mỗi dòng "quote" --> comment: quote trích từ câu trả lời của bạn, ') +
+      'đã bỏ định dạng, đoạn dài rút thành đầu … cuối; comment là việc cần làm hoặc câu hỏi về đoạn đó.' +
       (hasEdits ? ' Dòng - và + là chỗ tôi sửa thẳng.' : ''),
   ]
   for (const f of found) {
     const lines: string[] = []
-    if (!isLatestOnly) lines.push(`Về câu trả lời mở đầu "${f.opening}":`)
-    if (compacted.has(f.name)) lines.push(`Câu trả lời này đã bị nén khỏi context, đọc ${root}/${f.name}`)
-    f.general.forEach(g => lines.push(`Nhận xét chung: ${g}`))
+    if (f.source) {
+      lines.push(`Về file ${f.source}:`)
+      if (f.isMissing) lines.push('File gốc không còn ở đường dẫn này.')
+    } else if (!isLatestOnly) lines.push(`Về câu trả lời mở đầu "${f.opening}":`)
+    if (!f.source && compacted.has(f.name)) lines.push(`Câu trả lời này đã bị nén khỏi context, đọc ${root}/${f.name}`)
     f.comments.forEach((c, k) => lines.push(`${k + 1}. ${c}`))
     if (f.edits.length) lines.push(`Tôi sửa trực tiếp:\n${f.edits.join('\n')}`)
+    f.general.forEach(g => lines.push(`Nhận xét chung: ${g}`))
     parts.push(lines.join('\n'))
   }
 
+  // A tracked file's copy is then brought back to its source on the next tick,
+  // which drops edits made in mdv once Claude has them.
+  const tracked = await readManifest($)
   for (const f of found) {
-    await $.fs.write(`${root}/${f.name}`, f.clean)
-    await $.fs.write(`${root}/${ORIG}/${f.name}`, f.clean)
+    const sub = f.source ? `${FILES}/` : ''
+    await $.fs.write(`${root}/${sub}${f.name}`, f.clean)
+    await $.fs.write(`${root}/${ORIG}/${sub}${f.name}`, f.clean)
+    const t = f.source ? tracked.find(x => x.name === f.name) : undefined
+    if (t) t.mtimeMs = 0
   }
+  if (found.some(f => f.source)) await writeManifest($, tracked)
   await update($, pendingAtom, () => 0)
 
   // A press hook holds the turn: submitting inside it would wait on itself, so
@@ -264,19 +557,18 @@ async function sendFeedback($: EngineInterface) {
   const text = parts.join('\n\n')
   $.clock.after(0, () => void $.prompt.submit({ text, asUser: true }))
   const total = found.reduce((n, f) => n + f.general.length + f.comments.length, 0)
-  return `Sent ${total} comment(s) from ${found.length} reply file(s).`
+  return `Sent ${total} comment(s) from ${found.length} file(s).`
 }
 
-async function openLatest($: EngineInterface) {
+async function openInBrowser($: EngineInterface, rel: string | undefined) {
   const base = await read($, urlAtom)
   if (!base) return
-  const last = (await replyFiles($)).at(-1)
-  const url = last ? `${base}?path=${encodeURIComponent(last)}` : base
+  const url = rel ? `${base}?path=${encodeURIComponent(rel)}` : base
   await $.process.run(['xdg-open', url], { timeoutMs: 10_000 }).catch(() => undefined)
 }
 
 async function render($: EngineInterface, ui: ElementTable): Promise<RenderNode> {
-  const { Box, Button, Link, Text } = ui
+  const { Box, Button, Input, Link, Text } = ui
   const error = await read($, errorAtom)
   if (error) {
     return (
@@ -285,7 +577,10 @@ async function render($: EngineInterface, ui: ElementTable): Promise<RenderNode>
         <Text>
           Install: npm install -g markdown-explorer · <Link href={REPO}>{REPO}</Link>
         </Text>
-        <Text color={MUTED}>then start a new session</Text>
+        <Box flexDirection="row" columnGap={1}>
+          <Text color={MUTED}>then</Text>
+          <Button key="dock-mdv-reload" label="Reload mdv" onPress={async () => $.ui.toast(await reloadMdv($))} />
+        </Box>
       </Box>
     )
   }
@@ -293,14 +588,45 @@ async function render($: EngineInterface, ui: ElementTable): Promise<RenderNode>
   const url = await read($, urlAtom)
   const pending = await read($, pendingAtom)
   const files = (await replyFiles($)).length
+  const title = (await read($, titleAtom)) ?? ''
+  const isTitleOk = await read($, titleOkAtom)
+  const tracked = await read($, filesAtom)
   return (
     <Box flexDirection="column">
+      {isTitleOk ? (
+        <Box width={48}>
+          <Input key="dock-mdv-title" label="Title: " value={title} submitLabel="đổi" onSubmit={v => setTitle($, v)} />
+        </Box>
+      ) : (
+        <Text color={MUTED}>mdv cũ chưa có --title, cần markdown-explorer 0.1.15 trở lên</Text>
+      )}
       <Box flexDirection="row" columnGap={2}>
-        <Button key="dock-mdv-open" label="Mở mdv" onPress={() => openLatest($)} />
+        <Button key="dock-mdv-open" label="Mở mdv" onPress={async () => openInBrowser($, (await replyFiles($)).at(-1))} />
+        <Button key="dock-mdv-reload" label="Reload mdv" onPress={async () => $.ui.toast(await reloadMdv($))} />
         {pending > 0 ? (
           <Button key="dock-mdv-send" label={`Gửi ${pending} comment`} onPress={async () => $.ui.toast(await sendFeedback($))} />
         ) : null}
       </Box>
+      <Box width={60}>
+        <Input
+          key="dock-mdv-add"
+          label="Thêm file: "
+          placeholder="đường dẫn file .md"
+          value=""
+          submitLabel="thêm"
+          onSubmit={async v => v.trim() && $.ui.toast(await addFile($, v, 'user'))}
+        />
+      </Box>
+      {tracked.slice(0, 5).map((f, i) => (
+        <Box key={`dock-mdv-file-${i}`} flexDirection="row" columnGap={1}>
+          <Text color={f.status === 'synced' ? undefined : AMBER}>
+            {f.name} · {STATUS_LABEL[f.status]}
+          </Text>
+          <Button key={`dock-mdv-fopen-${i}`} label="Mở" onPress={() => openInBrowser($, `${FILES}/${f.name}`)} />
+          <Button key={`dock-mdv-frm-${i}`} label="Bỏ" onPress={() => removeFile($, f.name)} />
+        </Box>
+      ))}
+      {tracked.length > 5 ? <Text color={MUTED}>+{tracked.length - 5} file nữa trong thư mục files/</Text> : null}
       <Text color={MUTED}>
         {url ?? 'mdv starting…'} · {files} replies · {dir}
       </Text>
