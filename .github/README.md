@@ -12,7 +12,7 @@ Repo được quản lý theo kiểu bare repo: dữ liệu git nằm ở thư m
 | linux  | Linux                            |
 | master | Bản cũ, không còn dùng hằng ngày |
 
-Workflow GitHub Actions trong thư mục .github/workflows tự cherry-pick mỗi commit push lên mac sang linux và ngược lại. Commit được cherry-pick sẽ có tiền tố [cherry-picked]. Muốn một commit chỉ nằm ở một nhánh thì ghi dòng sau vào phần body của commit message:
+Workflow GitHub Actions trong thư mục .github/workflows tự cherry-pick mọi commit trong một lần push lên mac sang linux và ngược lại, theo thứ tự cũ đến mới. Gặp conflict thì action dừng ở commit đó và báo lỗi. Commit sửa file trong .github/workflows phải tự cherry-pick bằng tay. Commit được cherry-pick sẽ có tiền tố [cherry-picked]. Muốn một commit chỉ nằm ở một nhánh thì ghi dòng sau vào phần body của commit message:
 
 ```
 [do not auto cherry-pick]
