@@ -5,6 +5,7 @@
     { "name": "answer-limit", "source": "./answer-limit" },
     { "name": "usage-quota", "source": "./usage-quota", "description": "Fork of anantraghunath/claude-code-usage-quota-mod 0.1.6 whose band also draws the plugins beneath it", "license": "MIT" },
     { "name": "dock", "source": "./dock" },
-    { "name": "doc-guard", "source": "./doc-guard", "description": "Blocks Edit/Write that add writing-rule violations to docs and silent catch blocks to Java" }
+    { "name": "doc-guard", "source": "./doc-guard", "description": "Blocks Edit/Write that add writing-rule violations to docs and silent catch blocks to Java" },
+    { "name": "draft-keeper", "source": "./draft-keeper", "description": "Keeps a copy of every .md and .drawio Claude writes, so hand edits can be compared with the draft later" }
   ]
 }
