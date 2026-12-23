@@ -105,3 +105,4 @@ plugins=(git)
 
 [ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
 export PATH="$HOME/.local/bin:$PATH"
+[ -f ~/.bash_functions/claude.sh ] && source ~/.bash_functions/claude.sh
