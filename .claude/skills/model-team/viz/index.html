@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Đội nhiều model</title>
+<meta name="claude:search" content="Trang quan sát một lần chạy của nhóm agent ẩn danh nhiều họ model qua ba vòng: làm độc lập, phản biện chéo, tổng hợp. Có timeline các lượt chạy, luồng phản biện giữa các mật danh, bảng ai đánh giá ai, và số phận từng mục trong bản tổng hợp. Người xem lọc theo việc, mật danh, kết luận, và có thể dán bảng mật danh để gắn tên model.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b1726);--ink:light-dark(#10223a,#e8f0f8);--mut:light-dark(#5b6b80,#9fb2c8);--line:light-dark(#dde5ee,#20344d);--sky:#4fb3e8;--skyd:light-dark(#2f8fc4,#7cc8f0);--or:#ff7a1a;--card:light-dark(#f4f8fb,#102238);--grey:light-dark(#b8c4d2,#4a5f78)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Outfit,Inter,sans-serif;font-weight:600;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(30px,4.5vw,48px)}h2{font-size:clamp(22px,3vw,30px)}h3{font-size:19px}
+.band{padding-block:clamp(24px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{background:var(--sky);color:#0b1726}
+.top p{max-width:70ch;margin:.2em 0}
+.figs{display:flex;flex-wrap:wrap;gap:12px 32px;margin-top:20px}
+.figs div{font-size:14px}.figs b{display:block;font:600 34px/1 Outfit,sans-serif}
+.figs .hot b{color:#10223a;background:var(--or);padding:2px 8px;border-radius:4px;display:inline-block}
+nav.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);border-bottom:1px solid var(--line);background:var(--bg)}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+nav a{flex:none;color:var(--ink);text-decoration:none;padding:8px 12px;border-radius:999px;background:var(--card);font-size:14px}
+.ctl{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0}
+select,input,textarea,button{font:inherit;font-size:16px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:6px 10px}
+button{cursor:pointer}button.on{background:var(--ink);color:var(--bg)}
+:focus-visible{outline:3px solid var(--or);outline-offset:2px}
+.muted{color:var(--mut);font-size:14px}
+/* timeline */
+.tl{position:relative;border-top:1px solid var(--line)}
+.row{display:grid;grid-template-columns:110px minmax(0,1fr);align-items:center;border-bottom:1px solid var(--line);min-height:40px}
+.row .nm{font-weight:600;font-size:14px;padding-right:8px}
+.row .nm small{display:block;font-weight:400;color:var(--mut);font-size:13px}
+.track{position:relative;height:40px}
+.bar{position:absolute;top:9px;height:22px;border-radius:5px;font-size:13px;line-height:22px;padding:0 6px;white-space:nowrap;overflow:hidden;cursor:pointer;color:#0b1726}
+.r1{background:var(--sky)}.r2{background:var(--skyd);color:#fff}.r3{background:var(--ink);color:var(--bg)}
+.fail{background:var(--or);width:12px!important;padding:0;border-radius:50%;top:14px;height:12px}
+.axis{position:relative;height:24px;margin-left:110px;font-size:13px;color:var(--mut)}
+.axis span{position:absolute;transform:translateX(-50%)}
+.phase{position:absolute;top:0;bottom:0;border-left:1px dashed var(--grey);pointer-events:none}
+/* matrix */
+.mats{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:24px}
+table{border-collapse:collapse;width:100%}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:14px}
+.cell{display:flex;gap:2px;height:18px;border-radius:3px;overflow:hidden;min-width:60px}
+.cell i{display:block;height:100%}
+.v-agree{background:var(--sky)}.v-adj{background:var(--skyd)}.v-rej{background:var(--or)}.v-dup{background:var(--grey)}.v-part{background:linear-gradient(90deg,var(--sky),var(--or))}
+.key{display:flex;flex-wrap:wrap;gap:12px;font-size:14px;margin:8px 0}
+.key span::before{content:"";display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px;background:var(--c)}
+/* feed */
+.feed{display:grid;gap:8px;max-height:640px;overflow:auto;padding-right:4px}
+.msg{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;padding:10px 12px;background:var(--card);border-radius:10px;border-left:6px solid var(--c,var(--grey))}
+.msg .who{font-weight:600;font-size:14px;white-space:nowrap}
+.msg .txt{font-size:14px;overflow-wrap:anywhere}
+.chip{display:inline-block;font-size:13px;padding:1px 8px;border-radius:999px;background:var(--c,var(--grey));color:#0b1726;margin-right:4px;white-space:nowrap}
+.tag0{--c:var(--or)}.tag1{--c:var(--sky)}.tag2,.tag3,.tag4{--c:var(--grey)}
+/* mục */
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:24px}
+@media(max-width:820px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.flist{display:grid;gap:6px;max-height:720px;overflow:auto}
+.fi{all:unset;display:block;cursor:pointer;padding:10px 12px;border-radius:10px;background:var(--card);border:2px solid transparent}
+.fi[aria-current=true]{border-color:var(--or)}
+.fi .t{font-weight:600;font-size:15px}
+.fi .m{font-size:13px;color:var(--mut);margin-top:4px}
+.detail{background:var(--card);border-radius:12px;padding:16px 18px;position:sticky;top:64px;max-height:calc(100vh - 80px);overflow:auto}
+.detail pre{white-space:pre-wrap;font:14px/1.5 Inter,sans-serif;margin:8px 0}
+.fate{font-weight:600}
+.fate.kept{color:var(--skyd)}.fate.rej{color:var(--or)}
+/* scores */
+.score{display:grid;grid-template-columns:110px minmax(0,1fr) 70px;gap:8px;align-items:center;font-size:14px;margin:6px 0}
+.score .b{height:22px;background:var(--line);border-radius:4px;overflow:hidden;display:flex}
+.score .b i{display:block;height:100%}
+.model{font-size:13px;color:var(--mut)}
+details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
+textarea{width:100%;min-height:120px;font-size:14px}
+pre,.scroll{overflow-x:auto}
+@media(prefers-reduced-motion:no-preference){.bar,.fi{transition:filter .15s}.bar:hover,.fi:hover{filter:brightness(1.08)}}
+@media(max-width:600px){.row{grid-template-columns:80px minmax(0,1fr)}.axis{margin-left:80px}table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band top"><div class="wrap">
+<h1 id="h1">Đội nhiều model</h1>
+<p id="intro"></p>
+<div class="figs" id="figs"></div>
+</div></header>
+<nav class="scroll" aria-label="Mục">
+<a href="#timeline">Timeline</a><a href="#feed">Luồng phản biện</a><a href="#matrix">Ai đánh giá ai</a><a href="#findings">Các mục</a><a href="#scores">Điểm mật danh</a><a href="#reveal">Mở mật danh</a>
+</nav>
+
+<section class="band" id="timeline"><div class="wrap">
+<h2>Timeline các lượt chạy</h2>
+<p class="muted">Mỗi dòng một mật danh. Thanh xanh nhạt là vòng 1, xanh đậm là vòng 2, đậm nhất là tổng hợp; chấm cam là lượt lỗi (giờ lượt lỗi là ước lượng từ log). Bấm một thanh để lọc luồng phản biện theo mật danh đó.</p>
+<div class="axis" id="axis"></div>
+<div class="tl" id="tl"></div>
+</div></section>
+
+<section class="band" id="feed" style="background:var(--card)"><div class="wrap">
+<h2>Luồng phản biện vòng 2</h2>
+<p class="muted">Mỗi tin là một kết luận của một mật danh về một mục của mật danh khác, hoặc xét lại mục của chính mình.</p>
+<div class="ctl">
+<label>Việc <select id="fJob" class="jobs"><option value="">Tất cả</option></select></label>
+<label>Người nói <select id="fFrom"><option value="">Tất cả</option></select></label>
+<label>Kết luận <select id="fVer"><option value="">Tất cả</option><option value="agree">Đồng ý</option><option value="adj">Đồng ý, sửa mức</option><option value="rej">Bác bỏ</option><option value="dup">Trùng</option><option value="part">Một phần</option><option value="self">Tự xét lại</option></select></label>
+<input id="fQ" type="search" placeholder="Tìm trong lý do" aria-label="Tìm trong lý do">
+<span class="muted" id="fCount"></span>
+</div>
+<div class="feed" id="msgs"></div>
+</div></section>
+
+<section class="band" id="matrix"><div class="wrap">
+<h2>Ai đánh giá ai</h2>
+<p class="muted">Hàng là người đánh giá, cột là tác giả của mục. Độ dài mỗi màu là số kết luận loại đó.</p>
+<div class="key"><span style="--c:var(--sky)">Đồng ý</span><span style="--c:var(--skyd)">Đồng ý, sửa mức</span><span style="--c:var(--or)">Bác bỏ</span><span style="--c:var(--grey)">Trùng</span></div>
+<div class="mats" id="mats"></div>
+</div></section>
+
+<section class="band" id="findings" style="background:var(--card)"><div class="wrap">
+<h2>Các mục và số phận trong bản tổng hợp</h2>
+<div class="ctl">
+<label>Xem <select id="gMode"><option value="raw">Mục gốc (vòng 1, 2)</option><option value="final">Vấn đề tổng hợp (F, X)</option></select></label>
+<label>Việc <select id="gJob" class="jobs"><option value="">Tất cả</option></select></label>
+<label>Mức <select id="gSev"><option value="">Tất cả</option></select></label>
+<label>Số phận <select id="gFate"><option value="">Tất cả</option><option value="kept">Giữ</option><option value="confirm">Cần xác nhận</option><option value="rej">Bác bỏ</option><option value="none">Không được nhắc</option></select></label>
+</div>
+<div class="grid2"><div class="flist" id="flist"></div><div class="detail" id="detail"><p class="muted">Chọn một mục để xem nội dung, các kết luận của người khác và số phận cuối.</p></div></div>
+</div></section>
+
+<section class="band" id="scores"><div class="wrap">
+<h2>Điểm từng mật danh</h2>
+<p class="muted">Tỷ lệ mục gốc của mỗi mật danh được bản tổng hợp giữ (xanh), đưa sang cần xác nhận (xám), bác bỏ (cam), hoặc không nhắc tới. Số bên phải là số mục vòng 1.</p>
+<div id="sc"></div>
+</div></section>
+
+<section class="band" id="reveal" style="background:var(--card)"><div class="wrap">
+<h2>Mở mật danh</h2>
+<p>Dán nội dung file mapping.tsv trong thư mục &lt;R&gt;-sealed (giờ, mật danh, model, mã lượt cách nhau bởi tab). Trang chỉ đọc trong trình duyệt của bạn, gắn tên model cạnh mật danh ở timeline và bảng điểm. Không lưu, tải lại trang là mất.</p>
+<textarea id="map" aria-label="Nội dung mapping.tsv"></textarea>
+<div class="ctl"><button id="mapGo" type="button">Gắn model</button><button id="mapClr" type="button">Ẩn lại</button><span class="muted" id="mapMsg"></span></div>
+</div></section>
+
+<script>
+{
+const $=i=>document.getElementById(i);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let D,K,MODEL={};
+const vcat=v=>{v=v.toLowerCase();for(const k of['adj','agree','rej','dup'])if(v.startsWith(K.verdicts[k].toLowerCase()))return k;return'part'};
+const tc=t=>'tag'+Math.max(0,K.tags.indexOf(t));
+const VC={agree:'var(--sky)',adj:'var(--skyd)',rej:'var(--or)',dup:'var(--grey)',part:'var(--grey)',self:'var(--ink)'};
+const VN={agree:'Đồng ý',adj:'Đồng ý, sửa mức',rej:'Bác bỏ',dup:'Trùng',part:'Một phần',self:'Tự xét lại'};
+const owner=id=>id.split('-').slice(0,2).join('-');
+const T=s=>s?new Date(s.replace(' ','T')).getTime():null;
+const hm=t=>new Date(t).toTimeString().slice(0,5);
+const ml=c=>MODEL[c]?` <span class="model">${esc(MODEL[c])}</span>`:'';
+
+function fateOf(id){
+  const k=D.final.kept.filter(f=>f.sources.includes(id)).map(f=>f.id);
+  const x=D.final.confirm.filter(f=>f.sources.includes(id)).map(f=>f.id);
+  const r=D.final.rejected.filter(f=>f.sources.includes(id));
+  return{k,x,r};
+}
+function fateCls(f){return f.k.length?'kept':f.x.length?'confirm':f.r.length?'rej':'none'}
+
+function figs(){
+  const r1=D.findings.filter(f=>f.round===1);
+  const ok=D.runs.filter(r=>r.status==='OK').length, fail=D.runs.length-ok;
+  const it=[[D.runs.length,'lượt chạy ('+fail+' lỗi)'],[r1.length,K.item+' vòng 1'],[D.verdicts.length+D.selfrev.length,'kết luận vòng 2'],[D.final.kept.length,K.groups.kept],[D.final.kept.filter(f=>f.sev===K.tags[0]).length,K.tags[0],1],[D.final.confirm.length,K.groups.confirm],[D.final.rejected.length,K.groups.rejected]];
+  $('figs').innerHTML=it.map(([n,l,h])=>`<div class="${h?'hot':''}"><b>${n}</b>${esc(l)}</div>`).join('');
+}
+
+function timeline(){
+  const rs=D.runs.filter(r=>r.start);
+  const t0=Math.min(...rs.map(r=>T(r.start))), t1=Math.max(...rs.map(r=>T(r.end||r.start)));
+  const span=t1-t0||1, pct=t=>((t-t0)/span*100).toFixed(2);
+  const ticks=[];const step=Math.max(5,Math.ceil(span/60000/8/5)*5)*60000;
+  for(let t=Math.ceil(t0/step)*step;t<=t1;t+=step)ticks.push(t);
+  $('axis').innerHTML=ticks.map(t=>`<span style="left:${pct(t)}%">${hm(t)}</span>`).join('');
+  const codes=[...new Set(D.runs.map(r=>r.code))].sort((a,b)=>(a.startsWith('FINAL')-b.startsWith('FINAL'))||a.localeCompare(b));
+  $('tl').innerHTML=codes.map(c=>{
+    const bars=D.runs.filter(r=>r.code===c&&r.start).map(r=>{
+      const s=T(r.start), e=T(r.end);
+      if(r.status!=='OK')return`<span class="bar fail" style="left:${pct(s)}%" title="${esc(`Vòng ${r.round}, lần ${r.attempt}: lỗi. ${r.note||''} (~${hm(s)})`)}" data-c="${esc(c)}"></span>`;
+      const w=Math.max(.8,(e-s)/span*100);
+      const lab=r.round===3?'Tổng hợp':'Vòng '+r.round;
+      return`<span class="bar r${r.round}" style="left:${pct(s)}%;width:${w}%" title="${esc(`${lab}: ${hm(s)} - ${hm(e)} (${Math.round((e-s)/60000)} phút)`)}" data-c="${esc(c)}">${lab} · ${Math.round((e-s)/60000)}′</span>`;
+    }).join('');
+    return`<div class="row"><div class="nm">${esc(c)}${MODEL[c]?`<small>${esc(MODEL[c])}</small>`:''}</div><div class="track">${bars}</div></div>`;
+  }).join('');
+}
+
+function msgs(){
+  const all=[...D.verdicts.map(v=>({from:v.from,target:v.target,cat:vcat(v.verdict),lab:v.verdict,level:v.level,reason:v.reason})),
+             ...D.selfrev.map(s=>({from:s.code,target:s.target,cat:'self',lab:s.decision,level:'',reason:s.reason}))];
+  const j=$('fJob').value,f=$('fFrom').value,v=$('fVer').value,q=$('fQ').value.toLowerCase();
+  const L=all.filter(m=>(!j||m.from.startsWith(j+'-'))&&(!f||m.from===f)&&(!v||m.cat===v)&&(!q||m.reason.toLowerCase().includes(q)||m.target.toLowerCase().includes(q)));
+  $('fCount').textContent=L.length+' / '+all.length+' tin';
+  $('msgs').innerHTML=L.map(m=>`<div class="msg" style="--c:${VC[m.cat]}"><div class="who">${esc(m.from)} --> ${esc(m.target)}</div><div class="txt"><span class="chip" style="--c:${VC[m.cat]}">${esc(m.lab.length>40?VN[m.cat]:m.lab)}</span>${m.level&&m.level!=='-'?`<span class="chip">${esc(m.level)}</span>`:''}${esc(m.reason)}</div></div>`).join('')||'<p class="muted">Không có tin nào khớp bộ lọc.</p>';
+}
+
+function mats(){
+  $('mats').innerHTML=Object.keys(D.meta.jobs).map(j=>{
+    const cs=[...new Set(D.runs.filter(r=>r.job===j).map(r=>r.code))].sort();
+    const head=`<tr><th>Đánh giá \\ Tác giả</th>${cs.map(c=>`<th>${esc(c)}</th>`).join('')}</tr>`;
+    const rows=cs.map(a=>{
+      const done=D.runs.some(r=>r.code===a&&r.round===2&&r.status==='OK');
+      return`<tr><th>${esc(a)}</th>${cs.map(b=>{
+        if(a===b)return'<td class="muted">-</td>';
+        if(!done)return'<td class="muted">lỗi</td>';
+        const vs=D.verdicts.filter(v=>v.from===a&&owner(v.target)===b);
+        const n={};vs.forEach(v=>{const c=vcat(v.verdict);n[c]=(n[c]||0)+1});
+        const tot=vs.length||1;
+        return`<td><div class="cell" title="${esc(Object.entries(n).map(([k,x])=>VN[k]+': '+x).join(', '))}">${Object.entries(n).map(([k,x])=>`<i class="v-${k}" style="width:${x/tot*100}%"></i>`).join('')}</div><span class="muted">${vs.length}</span></td>`;
+      }).join('')}</tr>`;
+    }).join('');
+    return`<div><h3>Việc ${j}</h3><div class="scroll"><table>${head}${rows}</table></div></div>`;
+  }).join('');
+}
+
+let sel=null;
+function flist(){
+  const mode=$('gMode').value,j=$('gJob').value,s=$('gSev').value,fa=$('gFate').value;
+  $('gJob').disabled=$('gFate').disabled=mode==='final';
+  let items;
+  if(mode==='raw'){
+    items=D.findings.filter(f=>(!j||f.job===j)&&(!s||f.sev===s)&&(!fa||fateCls(fateOf(f.id))===fa)).map(f=>{
+      const fo=fateOf(f.id),peer=D.verdicts.filter(v=>v.target===f.id);
+      const fl=fo.k.length?`<span class="fate kept">Giữ ${fo.k.join(', ')}</span>`:fo.x.length?`Cần xác nhận ${fo.x.join(', ')}`:fo.r.length?'<span class="fate rej">Bác bỏ</span>':'Không được nhắc';
+      return{id:f.id,html:`<span class="chip ${tc(f.sev)}">${f.sev}</span><span class="t">${esc(f.id)}</span> ${esc(f.title)}<div class="m">${fl} · ${peer.map(v=>`<span class="chip" style="--c:${VC[vcat(v.verdict)]}">${esc(v.from)}</span>`).join('')||'chưa ai đánh giá'}</div>`};
+    });
+  }else{
+    items=[...D.final.kept.filter(f=>!s||f.sev===s).map(f=>({id:f.id,html:`<span class="chip ${tc(f.sev)}">${f.sev}</span><span class="t">${esc(f.id)}</span> ${esc(f.title)}<div class="m">${f.sources.length} ${esc(K.item)} gốc</div>`})),
+           ...D.final.confirm.map(x=>({id:x.id,html:`<span class="chip">Xác nhận</span><span class="t">${esc(x.id)}</span> ${esc(x.issue)}<div class="m">${x.sources.length} ${esc(K.item)} gốc</div>`}))];
+  }
+  $('flist').innerHTML=items.map(i=>`<button class="fi" data-id="${esc(i.id)}" aria-current="${i.id===sel}">${i.html}</button>`).join('')||'<p class="muted">Không có mục nào khớp.</p>';
+}
+function detail(id){
+  sel=id;flist();
+  let h='';
+  const f=D.findings.find(x=>x.id===id);
+  if(f){
+    const fo=fateOf(id);
+    h+=`<h3>${esc(id)}${ml(f.code)} <span class="chip ${tc(f.sev)}">${f.sev}</span></h3><p><b>${esc(f.title)}</b></p><pre>${esc(f.body)}</pre>`;
+    const pv=D.verdicts.filter(v=>v.target===id), sv=D.selfrev.filter(v=>v.target===id);
+    h+=`<h3>Người khác nói</h3>${pv.map(v=>`<div class="msg" style="--c:${VC[vcat(v.verdict)]}"><div class="who">${esc(v.from)}</div><div class="txt"><span class="chip" style="--c:${VC[vcat(v.verdict)]}">${esc(v.verdict)}</span>${esc(v.reason)}</div></div>`).join('')||'<p class="muted">Không ai đánh giá (tác giả hoặc người đánh giá lỗi ở vòng 2).</p>'}`;
+    if(sv.length)h+=`<h3>Tác giả tự xét lại</h3>${sv.map(v=>`<div class="msg" style="--c:var(--ink)"><div class="who">${esc(v.decision)}</div><div class="txt">${esc(v.reason)}</div></div>`).join('')}`;
+    h+=`<h3>Bản tổng hợp</h3>`;
+    h+=fo.k.map(k=>{const F=D.final.kept.find(x=>x.id===k);return`<p class="fate kept"><button class="fi" data-id="${esc(k)}">${esc(k)} [${F.sev}] ${esc(F.title)}</button></p>`}).join('');
+    h+=fo.x.map(k=>`<p><button class="fi" data-id="${esc(k)}">${esc(k)} cần xác nhận</button></p>`).join('');
+    h+=fo.r.map(r=>`<p class="fate rej">Bác bỏ</p><p>${esc(r.reason)}</p>`).join('');
+    if(!fo.k.length&&!fo.x.length&&!fo.r.length)h+='<p class="muted">Bản tổng hợp không nhắc tới ID này.</p>';
+  }
+  const F=D.final.kept.find(x=>x.id===id);
+  if(F)h+=`<h3>${esc(F.id)} <span class="chip ${tc(F.sev)}">${F.sev}</span></h3><p><b>${esc(F.title)}</b></p><pre>${esc(F.body)}</pre><p>Gốc: ${F.sources.map(s=>`<button class="fi" style="display:inline-block;padding:4px 8px" data-id="${esc(s)}">${esc(s)}</button>`).join(' ')}</p>`;
+  const X=D.final.confirm.find(x=>x.id===id);
+  if(X)h+=`<h3>${esc(X.id)} ${esc(K.groups.confirm)}</h3><p><b>${esc(X.issue)}</b></p><p><b>Cần xác nhận:</b> ${esc(X.need)}</p><p><b>Hậu quả nếu sai:</b> ${esc(X.impact)}</p><p>Gốc: ${X.sources.map(s=>`<button class="fi" style="display:inline-block;padding:4px 8px" data-id="${esc(s)}">${esc(s)}</button>`).join(' ')}</p>`;
+  $('detail').innerHTML=h;$('detail').scrollTop=0;
+}
+
+function scores(){
+  const cs=[...new Set(D.findings.filter(f=>f.round===1).map(f=>f.code))].sort();
+  $('sc').innerHTML=cs.map(c=>{
+    const fs=D.findings.filter(f=>f.code===c&&f.round===1),n={kept:0,confirm:0,rej:0,none:0};
+    fs.forEach(f=>n[fateCls(fateOf(f.id))]++);
+    const t=fs.length||1;
+    return`<div class="score"><div><b>${esc(c)}</b>${ml(c)}</div><div class="b" title="${esc(`Giữ ${n.kept}, cần xác nhận ${n.confirm}, bác bỏ ${n.rej}, không nhắc ${n.none}`)}"><i style="width:${n.kept/t*100}%;background:var(--sky)"></i><i style="width:${n.confirm/t*100}%;background:var(--grey)"></i><i style="width:${n.rej/t*100}%;background:var(--or)"></i></div><div>${n.kept}/${fs.length}</div></div>`;
+  }).join('');
+}
+
+function all(){figs();timeline();msgs();mats();flist();scores()}
+
+fetch('data.json').then(r=>r.json()).then(d=>{
+  D=d;K=D.meta.kind;
+  Object.assign(VN,K.verdicts);
+  $('gSev').innerHTML+=K.tags.map(t=>`<option>${esc(t)}</option>`).join('');
+  const M=D.meta,k=D.final.kept,n=Object.keys(M.jobs).length,rv=new Set(D.runs.filter(r=>r.job!=='FINAL').map(r=>r.code)).size;
+  const t=K.title+' '+(M.title||'');document.title=t;
+  $('h1').textContent=t+(k.length?': '+k.length+' '+K.groups.kept+', '+k.filter(f=>f.sev===K.tags[0]).length+' '+K.tags[0]:'');
+  $('intro').textContent=M.intro||(rv+' thành viên ẩn danh chia '+n+' việc ('+Object.entries(M.jobs).map(([j,v])=>j===v?j:j+' '+v).join(', ')+'). Vòng 1 làm độc lập, vòng 2 phản biện chéo trong cùng việc, cuối cùng một lượt tổng hợp kiểm chứng lại với nguồn.');
+  document.querySelectorAll('select.jobs').forEach(s=>s.innerHTML+=Object.entries(M.jobs).map(([j,v])=>`<option value="${esc(j)}">${esc(j===v?j:j+' - '+v)}</option>`).join(''));
+  const froms=[...new Set(D.runs.filter(r=>r.round===2&&r.status==='OK').map(r=>r.code))].sort();
+  $('fFrom').innerHTML+=froms.map(c=>`<option>${esc(c)}</option>`).join('');
+  all();
+}).catch(e=>{$('figs').textContent='Không tải được data.json: '+e.message});
+
+['fJob','fFrom','fVer'].forEach(i=>$(i).addEventListener('change',msgs));
+$('fQ').addEventListener('input',msgs);
+['gMode','gJob','gSev','gFate'].forEach(i=>$(i).addEventListener('change',flist));
+document.addEventListener('click',e=>{
+  const b=e.target.closest('.fi');if(b){detail(b.dataset.id);if(!b.closest('#flist'))$('findings').scrollIntoView();return}
+  const bar=e.target.closest('.bar');if(bar){$('fFrom').value=bar.dataset.c;$('fJob').value='';msgs();$('feed').scrollIntoView()}
+});
+$('mapGo').addEventListener('click',()=>{
+  MODEL={};$('map').value.split(/\r?\n/).forEach(l=>{const p=l.split('\t');if(p.length>=3)MODEL[p[1].trim()]=p[2].trim()});
+  $('mapMsg').textContent=Object.keys(MODEL).length+' mật danh đã gắn model';all();
+});
+$('mapClr').addEventListener('click',()=>{MODEL={};$('map').value='';$('mapMsg').textContent='';all()});
+}
+</script>
+</body>
+</html>

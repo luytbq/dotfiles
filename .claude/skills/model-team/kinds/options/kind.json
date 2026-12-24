@@ -1,0 +1,8 @@
+{
+  "title": "Phương án",
+  "item": "phương án",
+  "tags": ["MẠNH", "ĐƯỢC", "YẾU"],
+  "verdicts": {"agree": "Đứng vững", "adj": "Đứng vững có điều kiện", "rej": "Loại", "dup": "Trùng"},
+  "groups": {"kept": "phương án giữ lại", "confirm": "cần xác nhận trước khi chọn", "rejected": "nhóm bị loại"},
+  "perm": "read"
+}

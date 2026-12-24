@@ -1,0 +1,8 @@
+{
+  "title": "Review",
+  "item": "finding",
+  "tags": ["HIGH", "MEDIUM", "LOW"],
+  "verdicts": {"agree": "Đồng ý", "adj": "Đồng ý, sửa mức", "rej": "Bác bỏ", "dup": "Trùng"},
+  "groups": {"kept": "vấn đề giữ lại", "confirm": "cần tác giả xác nhận", "rejected": "nhóm bị bác bỏ"},
+  "perm": "read"
+}
