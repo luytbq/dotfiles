@@ -43,14 +43,15 @@ const iso = (ms: number) => new Date(NOW + ms).toISOString()
 
 // what the engine answers beneath the plugin
 function world(on: On, rateLimits: SessionRateLimit[] = [], percent = 16, stored?: Record<string, unknown>, hasMdv = true, files: Record<string, string> = {}) {
-  const now = { rateLimits, percent, hasMdv, sent: [] as string[], spawned: [] as string[][], ran: [] as string[][], clock: undefined as unknown as MockClock }
+  const now = { rateLimits, percent, hasMdv, sent: [] as string[], spawned: [] as string[][], envs: [] as Record<string, string>[], ran: [] as string[][], clock: undefined as unknown as MockClock }
   // mdv on PATH, serving until the test ends
   on('process.run', (_, e) => {
     now.ran.push([...(e as { argv: string[] }).argv])
     return { value: { exitCode: now.hasMdv ? 0 : 1, stdout: now.hasMdv ? '/usr/bin/mdv\n  --title <t>\n' : '', stderr: '' } } as never
   })
-  on('process.spawn', async function* (_: unknown, e: { argv: string[] }, next: { signal: AbortSignal }) {
+  on('process.spawn', async function* (_: unknown, e: { argv: string[]; env?: Record<string, string> }, next: { signal: AbortSignal }) {
     now.spawned.push([...e.argv])
+    now.envs.push({ ...e.env })
     yield { stream: 'stdout', text: 'markdown-explorer serving /tmp/x\n  http://127.0.0.1:4321/\n' }
     // serves until the plugin ends the loop, as a killed child would
     await new Promise<void>(resolve => next.signal.addEventListener('abort', () => resolve()))
@@ -436,11 +437,11 @@ test('/rename retitles mdv with its argument, or with the name the engine wrote 
   await $.session.start(START)
   await $.command.run({ command: 'rename', args: 'shopify vpc' } as never)
   await settle()
-  expect(spawned[1]).toEqual(['mdv', '/tmp/mdv-chat/abcdef12', '--no-open', '--title', 'shopify vpc', '--port', '4321'])
+  expect(spawned[1]).toEqual(['mdv', '/t/s/mdv-chat', '--no-open', '--title', 'shopify vpc', '--port', '4321'])
   files['/t/s.jsonl'] = '{"type":"user"}\n{"type":"custom-title","customTitle":"refund timeout","sessionId":"x"}\n'
   await $.command.run({ command: 'rename', args: '' } as never)
   await settle()
-  expect(spawned[2]).toEqual(['mdv', '/tmp/mdv-chat/abcdef12', '--no-open', '--title', 'refund timeout', '--port', '4321'])
+  expect(spawned[2]).toEqual(['mdv', '/t/s/mdv-chat', '--no-open', '--title', 'refund timeout', '--port', '4321'])
   await $.command.run({ command: 'rename', args: '' } as never)
   await settle()
   expect(spawned).toHaveLength(3)
@@ -456,7 +457,7 @@ test('Mở mdv opens the latest reply with open on macOS and xdg-open elsewhere'
   expect(argv.slice(0, 2)).toEqual(['sh', '-c'])
   expect(argv[2]).toContain('Darwin) open "$1"')
   expect(argv[2]).toContain('*) xdg-open "$1"')
-  expect(argv.at(-1)).toBe('http://127.0.0.1:4321/?path=002-1440.md')
+  expect(argv.at(-1)).toMatch(/^http:\/\/127\.0\.0\.1:4321\/\?path=002-1440\.md&token=[0-9a-f]{48}$/)
   await ui.unmount()
 })
 
@@ -560,4 +561,19 @@ test('Reload mdv restarts mdv on its port, and starts it once mdv is installed a
   expect(world1.spawned[1]).toContain('--port')
   expect(world1.spawned[1]).toContain('4321')
   await ui.unmount()
+})
+
+test('MDV gives mdv one access token for the whole session, so a restart on the same port keeps the open tab working', async ($, on) => {
+  const { spawned, envs, ran } = world(on)
+  on('session.messages', () => ({ value: [{ role: 'user', text: 'sửa lỗi refund timeout cho merchant', toolUses: [] }] }) as never)
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'dock-tab-mdv' })
+  await ui.input({ key: 'dock-mdv-title', text: 'refund' })
+  expect(spawned).toHaveLength(2)
+  const token = envs[0].MDV_TOKEN
+  expect(token).toMatch(/^[0-9a-f]{48}$/)
+  expect(envs[1].MDV_TOKEN).toBe(token)
+  await ui.unmount()
+  expect(ran.some(a => a.join(' ').includes('token=') && !a.join(' ').includes(token))).toBe(false)
 })

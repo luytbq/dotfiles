@@ -21,7 +21,9 @@ Việc ghi file, chạy mdv, đếm comment và mở trình duyệt đều do mo
 
 ## 3. Thư mục phiên chứa gì
 
-Thư mục phiên là /tmp/mdv-chat/<8 ký tự đầu của session id>/. Các phiên chạy song song có thư mục riêng nên không ghi đè lẫn nhau.
+Thư mục phiên là thư mục mdv-chat nằm trong thư mục cùng tên với file transcript của phiên (file transcript bỏ đuôi .jsonl). Chỉ user chạy Claude Code ghi được vào đó. Thư mục dưới /tmp thì user khác trên máy có thể tạo trước, rồi tráo file bên trong, kể cả bản gốc .orig quyết định comment nào là của người dùng. Phiên không có transcript mới dùng /tmp/mdv-chat/<8 ký tự đầu của session id>/. Các phiên chạy song song có thư mục riêng nên không ghi đè lẫn nhau.
+
+Mod sinh một token truy cập cho mdv khi chạy mdv lần đầu trong phiên, giữ nó trong state, và truyền qua biến môi trường MDV_TOKEN mỗi lần chạy mdv. Mọi liên kết mod mở hay hiện ra đều kèm token. Token không đổi suốt phiên nên mdv chạy lại cùng cổng (đổi tiêu đề, Reload mdv) không làm tab trình duyệt đang mở mất quyền. mdv bản cũ không biết MDV_TOKEN thì bỏ qua nó và tham số token trong liên kết.
 
 | Đường dẫn trong thư mục phiên | Nội dung |
 |---|---|

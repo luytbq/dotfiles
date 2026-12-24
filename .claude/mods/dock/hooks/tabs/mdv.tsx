@@ -41,6 +41,9 @@ const titleAtom = atom({ plugin: 'dock', key: 'mdvTitle' } as const, null as str
 // false while mdv is older than --title (markdown-explorer 0.1.15)
 const titleOkAtom = atom({ plugin: 'dock', key: 'mdvTitleOk' } as const, false)
 const filesAtom = atom({ plugin: 'dock', key: 'mdvFiles' } as const, [] as MdvFile[])
+// mdv's access token, one for the whole session so a restart on the same port
+// keeps the tabs already open signed in
+const tokenAtom = atom({ plugin: 'dock', key: 'mdvToken' } as const, null as string | null)
 
 // module scope: a reload restarts mdv and finds the last reply again from disk
 let dir = ''
@@ -156,9 +159,36 @@ export async function mdvAddFile($: EngineInterface, path: string): Promise<stri
   return addFile($, path, 'ai')
 }
 
+/**
+ * Beside the transcript, in a folder only this user can write. A folder under
+ * /tmp can be created first by another user on the machine, who could then
+ * swap the files in it, the .orig originals that decide which comments are the
+ * user's among them. /tmp is the fallback for a session that keeps no transcript.
+ */
 async function sessionDir($: EngineInterface) {
-  if (!dir) dir = `/tmp/mdv-chat/${(await $.session.id()).slice(0, 8)}`
+  if (dir) return dir
+  const { transcriptPath } = await $.session.info().catch(() => ({ transcriptPath: '' }))
+  dir = transcriptPath
+    ? `${transcriptPath.replace(/\.jsonl$/, '')}/mdv-chat`
+    : `/tmp/mdv-chat/${(await $.session.id()).slice(0, 8)}`
   return dir
+}
+
+async function mdvToken($: EngineInterface): Promise<string> {
+  const known = await read($, tokenAtom)
+  if (known) return known
+  const bytes = crypto.getRandomValues(new Uint8Array(24))
+  const token = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+  await update($, tokenAtom, () => token)
+  return token
+}
+
+/** A link into the running mdv; the token in it is what lets the browser in. */
+async function pageUrl($: EngineInterface, rel?: string): Promise<string | null> {
+  const base = await read($, urlAtom)
+  if (!base) return null
+  const path = rel ? `path=${encodeURIComponent(rel)}&` : ''
+  return `${base}?${path}token=${await mdvToken($)}`
 }
 
 async function replyFiles($: EngineInterface) {
@@ -181,7 +211,7 @@ function startServer($: EngineInterface, root: string, port?: string) {
       const argv = ['mdv', root, '--no-open']
       if (title && (await read($, titleOkAtom))) argv.push('--title', title)
       if (port) argv.push('--port', port)
-      const stream = $.process.spawn({ argv })
+      const stream = $.process.spawn({ argv, env: { MDV_TOKEN: await mdvToken($) } })
       child = stream as unknown as { return?: (value?: undefined) => unknown }
       for await (const { text } of stream) {
         if (isFound) continue
@@ -334,7 +364,8 @@ async function addFile($: EngineInterface, path: string, by: Tracked['by']): Pro
   await $.fs.write(`${root}/${FILES}/${name}`, body)
   files.push({ name, source, status: 'synced', by, addedAt: await $.clock.now(), mtimeMs: st.mtimeMs, size: st.size })
   await writeManifest($, files)
-  return `Added to review: files/${name}`
+  const url = await pageUrl($, `${FILES}/${name}`)
+  return `Added to review: files/${name}${url ? ` - ${url}` : ''}`
 }
 
 async function removeFile($: EngineInterface, name: string) {
@@ -610,9 +641,8 @@ async function sendFeedback($: EngineInterface) {
 const OPEN_URL = 'case "$(uname)" in Darwin) open "$1" ;; *) xdg-open "$1" ;; esac'
 
 async function openInBrowser($: EngineInterface, rel: string | undefined) {
-  const base = await read($, urlAtom)
-  if (!base) return
-  const url = rel ? `${base}?path=${encodeURIComponent(rel)}` : base
+  const url = await pageUrl($, rel)
+  if (!url) return
   await $.process.run(['sh', '-c', OPEN_URL, 'sh', url], { timeoutMs: 10_000 }).catch(() => undefined)
 }
 
@@ -634,7 +664,7 @@ async function render($: EngineInterface, ui: ElementTable): Promise<RenderNode>
     )
   }
 
-  const url = await read($, urlAtom)
+  const url = await pageUrl($)
   const pending = await read($, pendingAtom)
   const files = (await replyFiles($)).length
   const title = (await read($, titleAtom)) ?? ''
