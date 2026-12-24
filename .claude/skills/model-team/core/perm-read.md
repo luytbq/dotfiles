@@ -1,0 +1,1 @@
+- CHỈ ĐỌC. Không tạo, sửa, xoá file nào. Không chạy lệnh shell, không gọi server, không ghi DB.

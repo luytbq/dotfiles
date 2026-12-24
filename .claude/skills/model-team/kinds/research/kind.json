@@ -1,0 +1,8 @@
+{
+  "title": "Nghiên cứu",
+  "item": "mệnh đề",
+  "tags": ["CAO", "VỪA", "THẤP"],
+  "verdicts": {"agree": "Đồng ý", "adj": "Đồng ý, sửa độ tin cậy", "rej": "Bác bỏ", "dup": "Trùng"},
+  "groups": {"kept": "mệnh đề đã xác minh", "confirm": "còn tranh chấp hoặc thiếu nguồn", "rejected": "nhóm bị bác bỏ"},
+  "perm": "read"
+}
