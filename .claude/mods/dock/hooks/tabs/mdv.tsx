@@ -497,8 +497,17 @@ async function feedbackOf($: EngineInterface, name: string, path: string, origPa
   const footerAt = lines.findIndex(l => l.trim() === GENERAL)
   const general: string[] = []
   const comments: string[] = []
+  // A comment line already in the original came with the file, not from the
+  // user: a tracked source or a reply quoting one can carry it. Sending it would
+  // put someone else's words in the user's mouth, so only lines past the
+  // original's count go. Without an original nothing tells the two apart, and
+  // nothing goes.
+  const inOrig = new Map<string, number>()
+  for (const l of orig?.split('\n') ?? []) if (isComment(l)) inOrig.set(l, (inOrig.get(l) ?? 0) + 1)
   lines.forEach((l, k) => {
-    if (!isComment(l)) return
+    if (!isComment(l) || orig === null) return
+    const left = inOrig.get(l) ?? 0
+    if (left > 0) return void inOrig.set(l, left - 1)
     if (footerAt !== -1 && k > footerAt) general.push(parseRemark(l))
     else comments.push(parseComment(l))
   })
