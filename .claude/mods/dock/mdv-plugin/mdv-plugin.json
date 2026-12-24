@@ -1,0 +1,17 @@
+{
+  "name": "claude",
+  "displayName": "Claude",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "mdv": ">=0.1.17",
+  "server": "./server.js",
+  "client": "./client.js",
+  "exposure": "local",
+  "contributes": {
+    "views": [{ "id": "claude.session", "container": "dock", "title": "Claude", "order": 10 }],
+    "commands": [
+      { "id": "claude.sendComments", "title": "Gửi comment cho Claude" },
+      { "id": "claude.stop", "title": "Dừng lượt Claude đang chạy" }
+    ]
+  }
+}

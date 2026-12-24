@@ -48,6 +48,7 @@ declare module 'claude-code' {
       mdvTitleOk: boolean
       mdvFiles: MdvFile[]
       mdvToken: string | null
+      mdvPluginError: string | null
     }
   }
 }
