@@ -167,9 +167,10 @@ mdv ghép title với tên file đang mở, title đứng trước, ví dụ "s�
 1. Title mặc định là những từ đầu tiên trong prompt đầu tiên của phiên, tối đa 20 ký tự, cắt ở ranh giới từ.
 2. Phiên chưa có prompt nào thì tạm dùng tên thư mục phiên. Hết lượt đầu tiên, mod đổi sang title lấy từ prompt.
 3. Ô "Title" trong tab cho phép đặt title tuỳ ý, tối đa 60 ký tự. Để trống rồi Enter là quay về title mặc định.
-4. Title được lưu trong .orig/title.json, nên vẫn giữ sau khi mod nạp lại hoặc khi resume phiên.
-5. Đổi title thì mod chạy lại mdv với --port <cổng cũ>, nên tab đang mở chỉ cần tải lại trang. Nếu cổng cũ bị chiếm, mdv chạy lại không kèm --port và tự chọn cổng khác.
-6. mdv chưa hỗ trợ --title thì mod không truyền title, và tab thay ô Title bằng dòng "mdv cũ chưa có --title, cần markdown-explorer 0.1.15 trở lên".
+4. Chạy /rename trong Claude Code thì title đổi theo tên phiên mới, tối đa 60 ký tự như ô Title. /rename có tham số thì lấy tham số; /rename không tham số (Claude Code tự đặt tên) thì mod đọc dòng custom-title cuối cùng trong transcript của phiên. Tên mới trùng title đang có thì mod không chạy lại mdv.
+5. Title được lưu trong .orig/title.json, nên vẫn giữ sau khi mod nạp lại hoặc khi resume phiên.
+6. Đổi title thì mod chạy lại mdv với --port <cổng cũ>, nên tab đang mở chỉ cần tải lại trang. Nếu cổng cũ bị chiếm, mdv chạy lại không kèm --port và tự chọn cổng khác.
+7. mdv chưa hỗ trợ --title thì mod không truyền title, và tab thay ô Title bằng dòng "mdv cũ chưa có --title, cần markdown-explorer 0.1.15 trở lên".
 
 ## 11. Giao diện tab MDV
 
