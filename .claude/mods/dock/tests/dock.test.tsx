@@ -126,6 +126,11 @@ const COMPOSE = {
   sections: [],
 } as const
 
+// mdv restarts in the background, outside the awaited command
+const settle = async () => {
+  for (let i = 0; i < 50; i++) await Promise.resolve()
+}
+
 const START = { cwd: '/', surface: 'terminal', isInteractive: true } as const
 
 test('the tab bar shows both tabs with their summaries', async ($, on) => {
@@ -379,6 +384,25 @@ test('MDV names the browser tab after the first prompt and restarts mdv on the s
   await ui.input({ key: 'dock-mdv-title', text: 'refund' })
   expect(spawned[1]).toEqual(['mdv', '/tmp/mdv-chat/abcdef12', '--no-open', '--title', 'refund', '--port', '4321'])
   await ui.unmount()
+})
+
+test('/rename retitles mdv with its argument, or with the name the engine wrote to the transcript', async ($, on) => {
+  const files: Record<string, string> = {}
+  const { spawned } = world(on, [], 16, undefined, true, files)
+  on('session.messages', () => ({ value: [{ role: 'user', text: 'sửa lỗi refund timeout cho merchant', toolUses: [] }] }) as never)
+  on('session.info', () => ({ value: { transcriptPath: '/t/s.jsonl' } }) as never)
+  on('command.run', () => ({ text: 'renamed' }))
+  await $.session.start(START)
+  await $.command.run({ command: 'rename', args: 'shopify vpc' } as never)
+  await settle()
+  expect(spawned[1]).toEqual(['mdv', '/tmp/mdv-chat/abcdef12', '--no-open', '--title', 'shopify vpc', '--port', '4321'])
+  files['/t/s.jsonl'] = '{"type":"user"}\n{"type":"custom-title","customTitle":"refund timeout","sessionId":"x"}\n'
+  await $.command.run({ command: 'rename', args: '' } as never)
+  await settle()
+  expect(spawned[2]).toEqual(['mdv', '/tmp/mdv-chat/abcdef12', '--no-open', '--title', 'refund timeout', '--port', '4321'])
+  await $.command.run({ command: 'rename', args: '' } as never)
+  await settle()
+  expect(spawned).toHaveLength(3)
 })
 
 test('Mở mdv opens the latest reply with open on macOS and xdg-open elsewhere', async ($, on) => {

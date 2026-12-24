@@ -3,7 +3,7 @@ import type { EngineInterface, PromptComposeSection, Register } from 'claude-cod
 
 import type { TabInfo, TabReplyOf, TabRequest } from './tab'
 import { LIMIT, limitTab } from './tabs/limit'
-import { MDV, mdvAddFile, mdvTab } from './tabs/mdv'
+import { MDV, mdvAddFile, mdvTab, renameTitle } from './tabs/mdv'
 import { TOOLS, drawPlan, planGroup, planResult, planUse, toolsTab } from './tabs/tools'
 import { USAGE, usageTab } from './tabs/usage'
 import { Rule, TabBar } from './widgets'
@@ -101,6 +101,12 @@ export const register: Register = on => {
     await update($, isOn, () => now)
     await $.store.set('isOn', now)
     return { text: now ? 'Dock shown.' : 'Dock hidden.' }
+  })
+
+  on('command.run', { command: 'rename' }, async ($, e, next) => {
+    const result = await next(e)
+    await renameTitle($, e.args).catch(() => undefined)
+    return result
   })
 
   on('tool.run', { tool: 'mcp__dock__mdv_add_file' }, async ($, e) => {

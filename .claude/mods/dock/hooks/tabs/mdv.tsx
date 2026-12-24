@@ -248,6 +248,32 @@ async function setTitle($: EngineInterface, title: string) {
   if (await read($, titleOkAtom)) await restartServer($)
 }
 
+// /rename with no argument lets the engine pick the name; it is read back from
+// the last custom-title row the engine wrote to the transcript.
+export async function renameTitle($: EngineInterface, args: string) {
+  if (await read($, errorAtom)) return
+  const title = args.trim() || (await transcriptTitle($))
+  if (title && title !== (await read($, titleAtom))) await setTitle($, title)
+}
+
+async function transcriptTitle($: EngineInterface): Promise<string | null> {
+  const { transcriptPath } = await $.session.info()
+  if (!transcriptPath) return null
+  const raw = await $.fs.read(transcriptPath).catch(() => null)
+  if (raw === null) return null
+  const lines = raw.split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"custom-title"')) continue
+    try {
+      const row = JSON.parse(lines[i]) as { type?: string; customTitle?: string }
+      if (row.type === 'custom-title' && row.customTitle) return row.customTitle
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
 async function replaceFallbackTitle($: EngineInterface) {
   if (!(await readTitle($))?.isFallback) return
   const t = await defaultTitle($)
