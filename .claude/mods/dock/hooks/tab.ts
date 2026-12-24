@@ -1,4 +1,14 @@
-import type { ElementTable, PromptComposeSection, RenderNode, SessionCompacted, ToolCallInput, ToolCallResult, TurnCompleteInput } from 'claude-code'
+import type {
+  ElementTable,
+  PromptComposeSection,
+  RenderNode,
+  SessionCompacted,
+  SessionState,
+  ToolCallInput,
+  ToolCallResult,
+  TurnCompleteInput,
+  TurnStartInput,
+} from 'claude-code'
 
 export type Attention = 'none' | 'warn' | 'alert'
 
@@ -25,7 +35,9 @@ export type TabRequest =
   | { kind: 'toolCall'; e: ToolCallInput }
   | { kind: 'toolResult'; e: ToolCallInput; result: ToolCallResult }
   | { kind: 'promptCompose' }
+  | { kind: 'turnStart'; e: TurnStartInput }
   | { kind: 'turnComplete'; e: TurnCompleteInput }
+  | { kind: 'sessionState'; e: SessionState }
   | { kind: 'sessionCompact'; result: SessionCompacted }
 
 /**

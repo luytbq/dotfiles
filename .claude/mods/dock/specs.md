@@ -45,9 +45,9 @@ Mỗi khi phiên bắt đầu, và mỗi khi mod dock nạp lại, tab chạy l�
 
 1. Kiểm tra mdv bằng sh -c "command -v mdv", chờ tối đa 5 giây. Không thấy thì tab vào trạng thái lỗi "mdv is not on PATH" và dừng tại đây: không chạy mdv, không ghi file (mục 12).
 2. Tạo thư mục phiên và thư mục .orig.
-3. Chạy mdv --help. Nếu output có --title thì mdv hỗ trợ đặt title (từ markdown-explorer 0.1.15).
+3. Chạy mdv --help. Nếu output có --title thì mdv hỗ trợ đặt title (từ markdown-explorer 0.1.15). Chạy mdv --plugin-api: in ra JSON có apiVersions chứa 1 thì mdv nạp được plugin Claude (mục 8a).
 4. Đọc title từ .orig/title.json. Chưa có thì tính title mặc định và lưu lại (mục 10).
-5. Chạy mdv <thư mục phiên> --no-open, kèm --title \<title\> nếu mdv hỗ trợ. Mod không truyền cổng, mdv tự chọn. Mod đọc output của mdv và lấy địa chỉ đầu tiên khớp dạng http://127.0.0.1:<cổng>/.
+5. Ghi file trạng thái lần đầu nếu mdv nạp được plugin. Chạy mdv <thư mục phiên> --no-open, kèm --title \<title\> nếu mdv hỗ trợ, và kèm --plugin \<thư mục mdv-plugin của mod\> --plugin-opt claude.status=\<file trạng thái\> nếu mdv nạp được plugin. Mod không truyền cổng, mdv tự chọn. Mod đọc output của mdv và lấy địa chỉ đầu tiên khớp dạng http://127.0.0.1:<cổng>/.
 6. Đăng ký tool mdv_add_file cho Claude (mục 6).
 7. Bật bộ đếm 2 giây. Mỗi nhịp đồng bộ file theo dõi (mục 7) rồi đếm comment chưa gửi (mục 8).
 
@@ -163,6 +163,17 @@ Về file /home/luytbq/projects/onepay/tasks/2026/T1/T1-plan.md:
 2. Với file theo dõi, mod đánh dấu để nhịp đồng bộ kế tiếp đưa bản sao về đúng file nguồn. Chỗ sửa thẳng trên bản sao vì thế biến mất khỏi mdv, chúng đã tới Claude qua các dòng - và +, và Claude sửa file nguồn nếu đồng ý.
 3. Tin nhắn được gửi qua một timer, sau khi nút đã chạy xong. Gửi ngay trong lúc nút còn chạy sẽ treo, vì tin nhắn phải chờ chính lượt mà nút đang giữ.
 4. Tab hiện thông báo "Sent N comment(s) from M file(s).". Không có gì để gửi thì thông báo "No comments or edits found. Save in mdv first.".
+
+## 8a. Plugin Claude trên trang mdv
+
+Thư mục mdv-plugin của mod là một plugin của mdv. Nó thêm vào trang mdv một tab Claude ở dock đáy: trạng thái phiên (đang chạy, chờ bạn trong CLI, xong, sẵn sàng, mất kết nối), ô gửi prompt, nút Dừng và nút gửi comment. Thiết kế đầy đủ, gồm bảng trạng thái và luồng dữ liệu, nằm ở mục 14 của docs/plugin-design.md trong repo markdown-explorer; mục này chỉ ghi phần mod làm.
+
+1. mdv chuyển yêu cầu từ trang cho mod bằng dòng stdout bắt đầu bằng "mdv-plugin: ". Mod chỉ đọc phần stdout, ghép mảnh theo dòng, bỏ dòng dài hơn 64 KiB, và xử lý yêu cầu qua cùng hàng đợi với nút gửi comment trong CLI. Yêu cầu từ lần chạy mdv cũ bị bỏ.
+2. Prompt và gửi comment bị từ chối khi vòng lặp chính đang chạy, khi phiên đang chờ người dùng trong CLI, hoặc khi mod đang xử lý yêu cầu khác. Agent nền không tính.
+3. Dừng gọi turn.abort với turnId của lượt đang chạy. Mod nạp lại giữa lượt thì không biết turnId: trang hiện Đang chạy nhưng không có nút Dừng.
+4. Gửi comment từ trang đi đúng đường của nút trong CLI (mục 8), và chỉ xoá comment khỏi file khi engine nhận prompt. Engine bỏ prompt thì comment còn nguyên.
+5. File trạng thái nằm ở .orig/status.json, mod ghi lại mỗi 2 giây và ngay khi có thay đổi, ghi file tạm rồi đổi tên. updatedAt cũ hơn 10 giây thì trang báo mất kết nối với Claude Code.
+6. mdv từ chối plugin (dòng stderr "plugin claude: ..."): mod chạy lại mdv không có plugin và ghi lý do trên tab MDV. Reload mdv thử lại plugin.
 
 ## 9. Khi compaction xảy ra
 

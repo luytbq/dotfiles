@@ -33,6 +33,13 @@ const AUTO_DIR = '/projects/onepay/tasks/'
 const AUTO_NAME = /(plan|notes?|spec|dev-analysis|proposal|todo)[^/]*$/i
 const EDIT_TOOLS = ['Write', 'Edit', 'MultiEdit']
 const STATUS_LABEL: Record<FileStatus, string> = { synced: 'đồng bộ', diverged: 'lệch bản gốc', missing: 'mất bản gốc' }
+// The mdv plugin that puts this session in mdv's own dock, and the status file
+// it reads: in .orig, so mdv's explorer and watcher never see it.
+const PLUGIN_DIR = 'mdv-plugin'
+const STATUS = 'status.json'
+const PLUGIN_LINE = 'mdv-plugin: '
+const LINE_MAX = 64 * 1024
+const REQUESTS_KEPT = 20
 
 const pendingAtom = atom({ plugin: 'dock', key: 'mdvPending' } as const, 0)
 const urlAtom = atom({ plugin: 'dock', key: 'mdvUrl' } as const, null as string | null)
@@ -44,6 +51,8 @@ const filesAtom = atom({ plugin: 'dock', key: 'mdvFiles' } as const, [] as MdvFi
 // mdv's access token, one for the whole session so a restart on the same port
 // keeps the tabs already open signed in
 const tokenAtom = atom({ plugin: 'dock', key: 'mdvToken' } as const, null as string | null)
+// why mdv refused the Claude plugin, which then runs without it
+const pluginErrorAtom = atom({ plugin: 'dock', key: 'mdvPluginError' } as const, null as string | null)
 
 // module scope: a reload restarts mdv and finds the last reply again from disk
 let dir = ''
@@ -51,6 +60,31 @@ let lastAnswer = ''
 let child: { return?: (value?: undefined) => unknown } | null = null
 let isRestarting = false
 let isTicking = false
+// mdv answers --plugin-api with apiVersion 1
+let isPluginOk = false
+let isPluginRefused = false
+// Each spawn of mdv gets the next number; a request read from an older one is dropped.
+let generation = 0
+// Requests from the web page, and the CLI's send button, one at a time.
+let queue: Promise<unknown> = Promise.resolve()
+let statusWrite: Promise<unknown> = Promise.resolve()
+
+/**
+ * The main loop as the web page sees it. A reload of the mod loses the turn
+ * in progress: the engine raises session.state busy again but not turn.start,
+ * so the turn is known to run but has no id to stop it by.
+ */
+const live = {
+  isRunning: false,
+  turnId: null as string | null,
+  startedAt: null as number | null,
+  isWaiting: false,
+  isDone: false,
+  isProcessing: false,
+  hasHeardState: false,
+}
+type RequestResult = { id: string; type: string; result: 'accepted' | 'rejected' | 'dropped'; reason?: string }
+let requests: RequestResult[] = []
 
 export const MDV: TabInfo = { id: 'mdv', title: 'MDV' }
 
@@ -58,10 +92,32 @@ export async function mdvTab($: EngineInterface, req: TabRequest): Promise<unkno
   switch (req.kind) {
     case 'sessionStart':
       return start($)
-    case 'turnComplete':
+    case 'turnStart':
       if (req.e.agentId !== undefined) return
-      if (req.e.answer.trim() !== '') await saveReply($, req.e.answer)
+      Object.assign(live, { isRunning: true, turnId: req.e.turnId, startedAt: await $.clock.now(), isDone: false })
+      return writeStatus($)
+    case 'turnComplete': {
+      if (req.e.agentId !== undefined) return
+      const hasAnswer = req.e.answer.trim() !== ''
+      if (hasAnswer) await saveReply($, req.e.answer)
+      // A turn stopped by the person leaves nothing new to read.
+      Object.assign(live, { isRunning: false, turnId: null, startedAt: null, isWaiting: false, isDone: hasAnswer && req.e.reason === 'answer' })
+      await writeStatus($)
       return replaceFallbackTitle($)
+    }
+    case 'sessionState': {
+      const isFirst = !live.hasHeardState
+      live.hasHeardState = true
+      live.isWaiting = req.e.status === 'waiting'
+      // busy also covers background agents, so it starts a turn only when it is
+      // the state raised again for a reload that came in the middle of one
+      if (isFirst && req.e.status !== 'idle' && !live.isRunning) Object.assign(live, { isRunning: true, turnId: null, startedAt: null })
+      if (req.e.status === 'idle' && live.turnId === null) live.isRunning = false
+      return writeStatus($)
+    }
+    case 'promptSubmit':
+      live.isDone = false
+      return
     case 'toolResult': {
       if (!EDIT_TOOLS.includes(req.e.tool) || req.result.isError) return
       const path = (req.e as { file_path?: string }).file_path
@@ -95,6 +151,15 @@ async function probeMdv($: EngineInterface): Promise<boolean> {
   await update($, errorAtom, () => null)
   const help = await $.process.run(['mdv', '--help'], { timeoutMs: 5000 }).catch(() => null)
   await update($, titleOkAtom, () => help?.stdout.includes('--title') ?? false)
+  // an mdv older than plugins exits non-zero on the flag
+  const api = await $.process.run(['mdv', '--plugin-api'], { timeoutMs: 5000 }).catch(() => null)
+  try {
+    isPluginOk = api?.exitCode === 0 && (JSON.parse(api.stdout) as { apiVersions?: number[] }).apiVersions?.includes(1) === true
+  } catch {
+    isPluginOk = false
+  }
+  isPluginRefused = false
+  await update($, pluginErrorAtom, () => null)
   return true
 }
 
@@ -152,6 +217,8 @@ async function reloadMdv($: EngineInterface): Promise<string> {
 async function tick($: EngineInterface) {
   await syncFiles($)
   await refreshPending($)
+  // also the heartbeat: the plugin calls the dock gone after 10 seconds without one
+  await writeStatus($)
 }
 
 /** mcp__dock__mdv_add_file: the dock's tool.run hook for it lands here. */
@@ -202,34 +269,172 @@ async function replyFiles($: EngineInterface) {
 // mdv picks its own port; the URL is read from what it prints. The spawn loop
 // is the child's life, so mdv stops with the session or a reload of the mod.
 // A restart passes the old port, so an open tab only needs a reload.
+//
+// stdout is read line by line for the Claude plugin's requests. A piece may end
+// mid-line or hold several lines, and stderr arrives in pieces of its own, so
+// only stdout goes into the line buffer. A request is queued, never awaited
+// here: the loop must keep draining mdv's output while one is handled.
 function startServer($: EngineInterface, root: string, port?: string) {
   void (async () => {
-    let out = ''
+    let diag = ''
     let isFound = false
+    const gen = ++generation
+    const withPlugin = isPluginOk && !isPluginRefused
     try {
       const title = await read($, titleAtom)
       const argv = ['mdv', root, '--no-open']
       if (title && (await read($, titleOkAtom))) argv.push('--title', title)
       if (port) argv.push('--port', port)
+      if (withPlugin) {
+        await writeStatus($)
+        argv.push('--plugin', `${$.plugin.root}/${PLUGIN_DIR}`, '--plugin-opt', `claude.status=${statusPath(root)}`)
+      }
       const stream = $.process.spawn({ argv, env: { MDV_TOKEN: await mdvToken($) } })
       child = stream as unknown as { return?: (value?: undefined) => unknown }
-      for await (const { text } of stream) {
-        if (isFound) continue
-        out += text
-        const m = /http:\/\/127\.0\.0\.1:\d+\//.exec(out)
-        if (m) {
-          isFound = true
-          await update($, urlAtom, () => m[0])
+      let buffer = ''
+      let isSkipping = false
+      for await (const { stream: pipe, text } of stream) {
+        diag = (diag + text).slice(-4000)
+        if (pipe !== 'stdout') continue
+        buffer += text
+        let nl: number
+        while ((nl = buffer.indexOf('\n')) !== -1) {
+          const line = buffer.slice(0, nl).replace(/\r$/, '')
+          buffer = buffer.slice(nl + 1)
+          if (isSkipping) {
+            isSkipping = false
+            continue
+          }
+          if (line.length > LINE_MAX) continue
+          if (!isFound) {
+            const m = /http:\/\/127\.0\.0\.1:\d+\//.exec(line)
+            if (m) {
+              isFound = true
+              await update($, urlAtom, () => m[0])
+            }
+          }
+          if (line.startsWith(PLUGIN_LINE)) onPluginLine($, line.slice(PLUGIN_LINE.length), gen)
+        }
+        // a line longer than any request is dropped whole, up to its newline
+        if (buffer.length > LINE_MAX) {
+          buffer = ''
+          isSkipping = true
         }
       }
     } catch (err) {
-      out += String(err)
+      diag += String(err)
     }
     if (isRestarting) return
     await update($, urlAtom, () => null)
+    const refused = withPlugin && !isFound ? /^plugin claude: (.+)$/m.exec(diag) : null
+    if (refused) {
+      // mdv itself is fine without the plugin: the web page loses its buttons, not mdv
+      isPluginRefused = true
+      await update($, pluginErrorAtom, () => refused[1]!.slice(0, 200))
+      return startServer($, root, port)
+    }
     if (port && !isFound) return startServer($, root)
-    await update($, errorAtom, () => `mdv stopped: ${out.trim().slice(-200) || 'no output'}`)
+    await update($, errorAtom, () => `mdv stopped: ${diag.trim().slice(-200) || 'no output'}`)
   })().catch(() => undefined) // the module unloading ends the loop with no state left to write
+}
+
+const statusPath = (root: string) => `${root}/${ORIG}/${STATUS}`
+
+type PluginRequest = { plugin?: unknown; type?: unknown; data?: { id?: unknown; text?: unknown; path?: unknown } }
+
+function onPluginLine($: EngineInterface, json: string, gen: number) {
+  let msg: PluginRequest
+  try {
+    msg = JSON.parse(json) as PluginRequest
+  } catch {
+    return
+  }
+  if (msg.plugin !== 'claude' || typeof msg.type !== 'string' || typeof msg.data?.id !== 'string') return
+  const request = { type: msg.type, id: msg.data.id, text: msg.data.text, path: msg.data.path }
+  queue = queue.then(() => (gen === generation ? handleRequest($, request) : undefined)).catch(() => undefined)
+}
+
+function busyReason(): string | null {
+  if (live.isWaiting) return 'Claude đang chờ bạn trong CLI'
+  if (live.isRunning) return 'Claude đang chạy một lượt'
+  if (live.isProcessing) return 'Đang gửi một yêu cầu khác'
+  return null
+}
+
+async function handleRequest($: EngineInterface, req: { type: string; id: string; text?: unknown; path?: unknown }) {
+  const answer = async (result: RequestResult['result'], reason?: string) => {
+    requests = [...requests, { id: req.id.slice(0, 64), type: req.type, result, ...(reason ? { reason } : {}) }].slice(-REQUESTS_KEPT)
+    await writeStatus($)
+  }
+  switch (req.type) {
+    case 'seen':
+      if (req.path === (await replyFiles($)).at(-1)) live.isDone = false
+      return answer('accepted')
+    case 'stop':
+      if (!live.isRunning) return answer('rejected', 'Không có lượt nào đang chạy')
+      if (!live.turnId) return answer('rejected', 'Lượt này bắt đầu trước khi dock nạp lại, dừng nó trong CLI')
+      try {
+        await $.turn.abort({ turnId: live.turnId })
+      } catch (err) {
+        return answer('rejected', String(err).slice(0, 200))
+      }
+      return answer('accepted')
+    case 'prompt':
+    case 'send-comments': {
+      const busy = busyReason()
+      if (busy) return answer('rejected', busy)
+      live.isProcessing = true
+      await writeStatus($)
+      try {
+        if (req.type === 'send-comments') {
+          const built = await buildFeedback($)
+          if (typeof built === 'string') return await answer('rejected', built)
+          const sent = await submitFeedback($, built)
+          return await answer(sent.drop ? 'dropped' : 'accepted', sent.drop)
+        }
+        const text = typeof req.text === 'string' ? req.text : ''
+        if (text.trim() === '') return await answer('rejected', 'Prompt trống')
+        // No wait: false, so a prompt that slipped past the lock waits for the
+        // turn to end instead of entering it.
+        const result = await $.prompt.submit({ text, asUser: true })
+        if (result.drop !== undefined) return await answer('dropped', result.drop)
+        live.isDone = false
+        return await answer('accepted')
+      } finally {
+        live.isProcessing = false
+        await writeStatus($)
+      }
+    }
+    default:
+      return answer('rejected', `Không biết yêu cầu ${req.type.slice(0, 32)}`)
+  }
+}
+
+/**
+ * The plugin's view of the session, rewritten every tick as a heartbeat and at
+ * once on every change. Written to a temporary file and renamed over, since
+ * $.fs.write is not atomic and the plugin reads it twice a second.
+ */
+async function writeStatus($: EngineInterface) {
+  if (!isPluginOk || isPluginRefused) return
+  statusWrite = statusWrite
+    .then(async () => {
+      const path = statusPath(await sessionDir($))
+      const body = {
+        updatedAt: await $.clock.now(),
+        state: live.isWaiting ? 'waiting' : live.isRunning ? 'running' : live.isDone ? 'done' : 'idle',
+        busy: live.isProcessing,
+        canStop: live.isRunning && live.turnId !== null,
+        turnStartedAt: live.startedAt,
+        pendingComments: await read($, pendingAtom),
+        lastReply: (await replyFiles($)).at(-1) ?? null,
+        requests,
+      }
+      await $.fs.write(`${path}.tmp`, JSON.stringify(body))
+      await $.fs.rename(`${path}.tmp`, path)
+    })
+    .catch(() => undefined)
+  await statusWrite
 }
 
 async function restartServer($: EngineInterface) {
@@ -525,6 +730,8 @@ type Feedback = {
   edits: string[]
   clean: string
   opening: string
+  /** the file as it was read, to tell whether it changed before the comments are stripped */
+  src: string
 }
 
 async function feedbackOf($: EngineInterface, name: string, path: string, origPath: string): Promise<Feedback | null> {
@@ -557,7 +764,7 @@ async function feedbackOf($: EngineInterface, name: string, path: string, origPa
   if (general.length === 0 && comments.length === 0 && edits.length === 0) return null
   const first = (orig ?? src).split('\n').find(l => l.trim() !== '') ?? ''
   const opening = oneLine(first.replace(/[#*`>_]/g, '')).trim().slice(0, 50)
-  return { name, general, comments, edits, clean: kept.join('\n'), opening }
+  return { name, general, comments, edits, clean: kept.join('\n'), opening, src }
 }
 
 async function collect($: EngineInterface): Promise<Feedback[]> {
@@ -579,9 +786,10 @@ async function refreshPending($: EngineInterface) {
   if (count !== (await read($, pendingAtom))) await update($, pendingAtom, () => count)
 }
 
-// Sends the comments of every reply as one prompt, then strips them from the
-// files and moves each original forward, so nothing is sent twice.
-async function sendFeedback($: EngineInterface) {
+type Built = { text: string; found: Feedback[]; total: number }
+
+// Every reply's and file's comments as one prompt, or why there is none.
+async function buildFeedback($: EngineInterface): Promise<Built | string> {
   const error = await read($, errorAtom)
   if (error) return `${error}. Install: npm install -g markdown-explorer (${REPO})`
   const root = await sessionDir($)
@@ -614,26 +822,58 @@ async function sendFeedback($: EngineInterface) {
     f.general.forEach(g => lines.push(`Nhận xét chung: ${g}`))
     parts.push(lines.join('\n'))
   }
+  const total = found.reduce((n, f) => n + f.general.length + f.comments.length, 0)
+  return { text: parts.join('\n\n'), found, total }
+}
 
-  // A tracked file's copy is then brought back to its source on the next tick,
-  // which drops edits made in mdv once Claude has them.
+// Submits the prompt, and only once it entered strips the comments from the
+// files and moves each original forward, so nothing is sent twice and nothing
+// is lost to a prompt that was dropped. A file saved again since the prompt was
+// built keeps its comments: they go out with the next send.
+async function submitFeedback($: EngineInterface, built: Built): Promise<{ drop?: string }> {
+  const result = await $.prompt.submit({ text: built.text, asUser: true })
+  if (result.drop !== undefined) return { drop: result.drop }
+  const root = await sessionDir($)
   const tracked = await readManifest($)
-  for (const f of found) {
+  for (const f of built.found) {
     const sub = f.source ? `${FILES}/` : ''
+    if ((await $.fs.read(`${root}/${sub}${f.name}`).catch(() => null)) !== f.src) continue
     await $.fs.write(`${root}/${sub}${f.name}`, f.clean)
     await $.fs.write(`${root}/${ORIG}/${sub}${f.name}`, f.clean)
+    // the copy is brought back to its source on the next tick, which drops
+    // edits made in mdv once Claude has them
     const t = f.source ? tracked.find(x => x.name === f.name) : undefined
     if (t) t.mtimeMs = 0
   }
-  if (found.some(f => f.source)) await writeManifest($, tracked)
-  await update($, pendingAtom, () => 0)
+  if (built.found.some(f => f.source)) await writeManifest($, tracked)
+  live.isDone = false
+  await refreshPending($)
+  return {}
+}
 
-  // A press hook holds the turn: submitting inside it would wait on itself, so
-  // the prompt goes out from a timer once the hook has returned.
-  const text = parts.join('\n\n')
-  $.clock.after(0, () => void $.prompt.submit({ text, asUser: true }))
-  const total = found.reduce((n, f) => n + f.general.length + f.comments.length, 0)
-  return `Sent ${total} comment(s) from ${found.length} file(s).`
+// The CLI's send button. A press hook holds the turn, and submitting inside it
+// would wait on itself, so the prompt goes out from the queue once the hook has
+// returned; the queue is the one web requests use.
+async function sendFeedback($: EngineInterface) {
+  if (live.isProcessing) return 'Đang gửi một yêu cầu từ trang mdv, thử lại sau.'
+  const built = await buildFeedback($)
+  if (typeof built === 'string') return built
+  $.clock.after(0, () => {
+    queue = queue
+      .then(async () => {
+        live.isProcessing = true
+        await writeStatus($)
+        try {
+          const sent = await submitFeedback($, built)
+          if (sent.drop !== undefined) await $.ui.toast(`Claude Code không nhận comment: ${sent.drop}`)
+        } finally {
+          live.isProcessing = false
+          await writeStatus($)
+        }
+      })
+      .catch(() => undefined)
+  })
+  return `Sent ${built.total} comment(s) from ${built.found.length} file(s).`
 }
 
 // macOS opens a URL with open, Linux with xdg-open. The URL goes in as $1, so
@@ -670,6 +910,7 @@ async function render($: EngineInterface, ui: ElementTable): Promise<RenderNode>
   const title = (await read($, titleAtom)) ?? ''
   const isTitleOk = await read($, titleOkAtom)
   const tracked = await read($, filesAtom)
+  const pluginError = await read($, pluginErrorAtom)
   return (
     <Box flexDirection="column">
       {isTitleOk ? (
@@ -706,6 +947,11 @@ async function render($: EngineInterface, ui: ElementTable): Promise<RenderNode>
         </Box>
       ))}
       {tracked.length > 5 ? <Text color={MUTED}>+{tracked.length - 5} file nữa trong thư mục files/</Text> : null}
+      {pluginError ? (
+        <Text color={AMBER}>Điều khiển từ web tắt, mdv từ chối plugin: {pluginError}</Text>
+      ) : isPluginOk ? null : (
+        <Text color={MUTED}>mdv này chưa có plugin, cần bản mới để điều khiển phiên từ web</Text>
+      )}
       <Text color={MUTED}>
         {url ?? 'mdv starting…'} · {files} replies · {dir}
       </Text>

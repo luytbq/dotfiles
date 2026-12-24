@@ -90,6 +90,18 @@ export const register: Register = on => {
     return added.length === 0 ? composed : { sections: [...composed.sections, ...added] }
   })
 
+  on('turn.start', async ($, e, next) => {
+    const result = await next(e)
+    for (const tab of TABS) await ask($, tab.id, { kind: 'turnStart', e })
+    return result
+  })
+
+  on('session.state', async ($, e, next) => {
+    const result = await next(e)
+    for (const tab of TABS) await ask($, tab.id, { kind: 'sessionState', e })
+    return result
+  })
+
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
     for (const tab of TABS) await ask($, tab.id, { kind: 'turnComplete', e })
