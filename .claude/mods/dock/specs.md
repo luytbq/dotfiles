@@ -121,6 +121,14 @@ Nút "Gửi N comment" chỉ hiện khi có thứ chưa gửi. N bằng tổng s
 
 File không có gì trong ba loại trên thì không có mặt trong tin nhắn.
 
+### Chỉ gửi comment do người dùng thêm
+
+Một file theo dõi, hoặc một câu trả lời trích nội dung lạ, có thể chứa sẵn dòng comment. Gửi dòng đó thì lời của người khác đến tay Claude như lời người dùng, Claude làm theo. Vì vậy:
+
+1. Mod đếm các dòng comment trong bản gốc. Một dòng xuất hiện k lần trong bản gốc thì k lần đầu của nó trong file hiện tại bị bỏ qua, chỉ các lần sau mới được gửi.
+2. File không có bản gốc trong .orig thì không gửi comment hay nhận xét chung nào của file đó. Mod luôn ghi bản gốc cùng lúc ghi file câu trả lời hoặc chép bản sao, nên thiếu bản gốc là trạng thái lỗi.
+3. Dòng comment bị bỏ qua vẫn bị xoá khỏi file khi gửi, như mọi dòng comment khác.
+
 ### Định dạng tin nhắn
 
 Tin nhắn được gửi dưới danh nghĩa người dùng, gồm:
