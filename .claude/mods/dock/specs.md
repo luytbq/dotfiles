@@ -128,6 +128,8 @@ Một file theo dõi, hoặc một câu trả lời trích nội dung lạ, có 
 1. Mod đếm các dòng comment trong bản gốc. Một dòng xuất hiện k lần trong bản gốc thì k lần đầu của nó trong file hiện tại bị bỏ qua, chỉ các lần sau mới được gửi.
 2. File không có bản gốc trong .orig thì không gửi comment hay nhận xét chung nào của file đó. Mod luôn ghi bản gốc cùng lúc ghi file câu trả lời hoặc chép bản sao, nên thiếu bản gốc là trạng thái lỗi.
 3. Dòng comment bị bỏ qua vẫn bị xoá khỏi file khi gửi, như mọi dòng comment khác.
+4. Mod so dòng sau khi cắt khoảng trắng hai đầu, và so phần sửa thẳng sau khi bỏ \r cuối dòng. Một lần lưu trong mdv đổi kiểu xuống dòng của mọi dòng theo kiểu chiếm đa số trong file, nên dòng cài sẵn có thể thêm \r mà vẫn phải bị nhận ra là dòng cài sẵn.
+5. Đường dẫn file và câu mở đầu đi vào tiêu đề nhóm, mỗi thứ trên một dòng. Ký tự điều khiển và ký tự xuống dòng trong đó được thay bằng dấu cách, để chúng không mở được một dòng riêng trong tin nhắn. Thêm file có đường dẫn chứa các ký tự này thì bị từ chối ngay.
 
 ### Định dạng tin nhắn
 

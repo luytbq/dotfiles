@@ -301,11 +301,18 @@ async function writeManifest($: EngineInterface, files: Tracked[]) {
 
 const views = (files: Tracked[]): MdvFile[] => files.map(({ name, source, status }) => ({ name, source, status }))
 
+// A path or heading goes into the prompt as one line of a heading. A newline in
+// it would start a line of its own, which Claude reads as the user's words.
+const CONTROL = /[\u0000-\u001f\u007f\u2028\u2029]/
+const oneLine = (text: string) => text.replace(new RegExp(CONTROL, 'g'), ' ')
+
 async function addFile($: EngineInterface, path: string, by: Tracked['by']): Promise<string> {
   if (await read($, errorAtom)) return 'mdv is not running'
+  if (CONTROL.test(path.trim())) return 'A path with a control character or line break is refused'
   const st = await $.fs.stat(path.trim(), { resolve: true }).catch(() => null)
   if (!st || st.kind !== 'file') return `Not a file: ${path}`
   const source = st.realPath ?? path.trim()
+  if (CONTROL.test(source)) return 'A path with a control character or line break is refused'
   if (!MARKDOWN.test(source)) return `Not markdown: ${source}`
   const root = await sessionDir($)
   if (source.startsWith(`${root}/`)) return 'Already a file of this review'
@@ -501,21 +508,24 @@ async function feedbackOf($: EngineInterface, name: string, path: string, origPa
   // user: a tracked source or a reply quoting one can carry it. Sending it would
   // put someone else's words in the user's mouth, so only lines past the
   // original's count go. Without an original nothing tells the two apart, and
-  // nothing goes.
+  // nothing goes. Lines are compared trimmed: a save in mdv rewrites every line
+  // ending to the file's dominant one and may reindent, and a planted line that
+  // gained a \r must still be known as planted.
   const inOrig = new Map<string, number>()
-  for (const l of orig?.split('\n') ?? []) if (isComment(l)) inOrig.set(l, (inOrig.get(l) ?? 0) + 1)
+  for (const l of orig?.split('\n') ?? []) if (isComment(l)) inOrig.set(l.trim(), (inOrig.get(l.trim()) ?? 0) + 1)
   lines.forEach((l, k) => {
     if (!isComment(l) || orig === null) return
-    const left = inOrig.get(l) ?? 0
-    if (left > 0) return void inOrig.set(l, left - 1)
+    const left = inOrig.get(l.trim()) ?? 0
+    if (left > 0) return void inOrig.set(l.trim(), left - 1)
     if (footerAt !== -1 && k > footerAt) general.push(parseRemark(l))
     else comments.push(parseComment(l))
   })
   const kept = withoutComments(src)
-  const edits = orig === null ? [] : lineDiff(withoutComments(orig), kept)
+  const bare = (ls: string[]) => ls.map(l => l.replace(/\r$/, ''))
+  const edits = orig === null ? [] : lineDiff(bare(withoutComments(orig)), bare(kept))
   if (general.length === 0 && comments.length === 0 && edits.length === 0) return null
   const first = (orig ?? src).split('\n').find(l => l.trim() !== '') ?? ''
-  const opening = first.replace(/[#*`>_]/g, '').trim().slice(0, 50)
+  const opening = oneLine(first.replace(/[#*`>_]/g, '')).trim().slice(0, 50)
   return { name, general, comments, edits, clean: kept.join('\n'), opening }
 }
 
@@ -564,7 +574,7 @@ async function sendFeedback($: EngineInterface) {
   for (const f of found) {
     const lines: string[] = []
     if (f.source) {
-      lines.push(`Về file ${f.source}:`)
+      lines.push(`Về file ${oneLine(f.source)}:`)
       if (f.isMissing) lines.push('File gốc không còn ở đường dẫn này.')
     } else if (!isLatestOnly) lines.push(`Về câu trả lời mở đầu "${f.opening}":`)
     if (!f.source && compacted.has(f.name)) lines.push(`Câu trả lời này đã bị nén khỏi context, đọc ${root}/${f.name}`)
