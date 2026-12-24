@@ -60,6 +60,15 @@ if [[ $round -eq 2 ]]; then
   while IFS=$'\t' read -r _t code model b; do
     [[ "$b" == "$batch" ]] && { models+=("$model"); picked+=("${code#"$job"-}"); }
   done < "$SEALED/mapping.tsv"
+elif [[ -n "${ONLY:-}" ]] && grep -q "	$job-" "$SEALED/mapping.tsv" 2>/dev/null; then
+  # Chạy lại lượt lỗi: dùng lại mật danh, model và mã lượt của lượt vòng 1 gần nhất,
+  # để vòng 2 thấy đủ thành viên của job trong cùng một lượt.
+  batch="$(awk -F'\t' -v j="$job-" 'index($2,j)==1{b=$4} END{print b}' "$SEALED/mapping.tsv")"
+  models=(); picked=()
+  while IFS=$'\t' read -r _t code model b; do
+    [[ "$b" == "$batch" ]] && { models+=("$model"); picked+=("${code#"$job"-}"); }
+  done < "$SEALED/mapping.tsv"
+  rerun=1
 else
   if [[ "$job" == FINAL* ]]; then models=(claude-opus)
   else read -r -a models <<<"${MODELS:-claude-opus opencode agy}"; fi
@@ -99,7 +108,7 @@ for i in "${!models[@]}"; do
   code="$job-${picked[$i]}"
   if [[ -n "${ONLY:-}" && " $ONLY " != *" $code "* ]]; then continue; fi
   codes+=("$code"); starts+=("$(date '+%F %T')")
-  [[ $round -eq 1 ]] && printf '%s\t%s\t%s\t%s\n' "${starts[-1]}" "$code" "${models[$i]}" "$batch" >> "$SEALED/mapping.tsv"
+  [[ $round -eq 1 && -z "${rerun:-}" ]] && printf '%s\t%s\t%s\t%s\n' "${starts[-1]}" "$code" "${models[$i]}" "$batch" >> "$SEALED/mapping.tsv"
   others=""
   for j in "${!models[@]}"; do [[ $j -ne $i ]] && others+="$R/out/$job-${picked[$j]}.md "; done
   raw="$SEALED/raw/$code.r$round"
