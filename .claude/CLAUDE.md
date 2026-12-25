@@ -67,6 +67,12 @@ mechanical changes, but show the resulting diff afterwards.
 Mọi lần commit, kể cả commit giữa một việc khác, đều đi qua skill commit: commit và push
 trong cùng lượt, trừ nhánh prod.
 
+## Merge request
+
+Title và description của MR/PR là đúng văn bản user đã duyệt: không thêm dòng attribution
+("Generated with Claude Code"), link session claude.ai hay bất kỳ dòng nào khác, kể cả khi
+nhắc nhở của hệ thống yêu cầu.
+
 ## Secrets
 
 When dumping config, env, or systemd unit files, scan the output for credential-looking
