@@ -3,7 +3,9 @@
 // page becomes one "mdv-plugin:" line on stdout, which the dock reads. The dock
 // answers through the same status file, by the request's id.
 import crypto from 'node:crypto';
+import { watch } from 'node:fs';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 
 const POLL_MS = 500;
 // The dock rewrites the file every 2 seconds; three missed beats mean it is gone.
@@ -12,6 +14,8 @@ const PROMPT_MAX = 32 * 1024;
 const STATES = new Set(['idle', 'running', 'waiting', 'done']);
 const RESULTS = new Set(['accepted', 'rejected', 'dropped']);
 const MAX_REQUESTS = 20;
+// mdv saves a comment as one write, but an editor's atomic save fires several events.
+const CHANGE_DEBOUNCE_MS = 50;
 
 const str = (v, max = 2000) => (typeof v === 'string' ? v.slice(0, max) : null);
 
@@ -66,6 +70,9 @@ export async function activate(api) {
   await refresh();
   const timer = setInterval(() => void refresh(), POLL_MS);
   api.subscriptions.push({ dispose: () => clearInterval(timer) });
+  // The poll stays for the clock check; the watch brings a rewrite in at once.
+  // The dock renames over the file, so the folder is watched, not the file.
+  watchFolder(path.dirname(file), false, (name) => name === path.basename(file) && void refresh());
 
   // Nobody reads stdout when the dock is gone, so a request then would vanish.
   const send = (type, data = {}) => {
@@ -76,6 +83,31 @@ export async function activate(api) {
     api.host.notify(type, { ...data, id });
     return { id };
   };
+
+  // The dock counts the unsent comments on a 2-second beat. A markdown file
+  // changing under the session folder, a comment saved in mdv above all, asks
+  // it to count again now. .orig is the dock's own folder, written on every
+  // beat: a change there asking for a count would never stop.
+  let changeTimer = null;
+  watchFolder(api.mdv.root, true, (name) => {
+    if (name === null || name.split(path.sep)[0] === '.orig' || !name.endsWith('.md')) return;
+    if (!current.connected || changeTimer) return;
+    changeTimer = setTimeout(() => {
+      changeTimer = null;
+      api.host.notify('files-changed', { id: crypto.randomBytes(9).toString('base64url') });
+    }, CHANGE_DEBOUNCE_MS);
+  });
+  api.subscriptions.push({ dispose: () => clearTimeout(changeTimer) });
+
+  function watchFolder(dir, recursive, onName) {
+    try {
+      const watcher = watch(dir, { recursive }, (_event, name) => onName(name === null ? null : String(name)));
+      watcher.on('error', (err) => api.log.warn(`watch ${dir}: ${err.message}`));
+      api.subscriptions.push({ dispose: () => watcher.close() });
+    } catch (err) {
+      api.log.warn(`watch ${dir}: ${err.message}`);
+    }
+  }
 
   api.subscriptions.push(
     api.routes.register({
@@ -91,7 +123,21 @@ export async function activate(api) {
         return send('prompt', { text: body.text });
       },
     }),
-    api.routes.register({ method: 'POST', path: 'send-comments', writes: false, handler: () => send('send-comments') }),
+    api.routes.register({
+      method: 'POST',
+      path: 'send-comments',
+      // the prompt box's text rides along, appended after the comments
+      payload: true,
+      writes: false,
+      handler: ({ body }) => {
+        if (body.text !== undefined && typeof body.text !== 'string') {
+          throw Object.assign(new Error('text phải là chuỗi'), { status: 400 });
+        }
+        const text = body.text?.trim() ?? '';
+        if (text.length > PROMPT_MAX) throw Object.assign(new Error('Prompt dài quá 32 KiB'), { status: 413 });
+        return send('send-comments', text ? { text } : {});
+      },
+    }),
     api.routes.register({ method: 'POST', path: 'stop', writes: false, handler: () => send('stop') }),
     api.routes.register({
       method: 'POST',

@@ -750,6 +750,42 @@ test('MDV keeps the comments in the file when the engine drops the prompt that c
   expect(files[reply]).not.toContain('rõ hơn')
 })
 
+test('MDV sends the page prompt text after the comments when it rides along with send-comments', async ($, on) => {
+  const reply = '/tmp/mdv-chat/abcdef12/001-1600.md'
+  const files: Record<string, string> = {
+    [reply]: 'Phương án A\n<!-- [markdown-explorer-comment] on "Phương án A": rõ hơn -->\n',
+    '/tmp/mdv-chat/abcdef12/.orig/001-1600.md': 'Phương án A\n',
+  }
+  const w = world(on, [], 16, undefined, true, files)
+  w.hasPlugins = true
+  await $.session.start(START)
+  w.feed(line('send-comments', { id: 'p1', text: '  rồi làm tiếp bước 2  ' }))
+  await w.clock.advance(10)
+  expect(resultOf(files, 'p1')?.result).toBe('accepted')
+  const sent = w.sent.at(-1)!
+  expect(sent).toContain('"Phương án A" --> rõ hơn')
+  expect(sent.endsWith('\n\nrồi làm tiếp bước 2')).toBe(true)
+})
+
+test('MDV counts the comments again as soon as the plugin reports a file changed, without waiting for the beat', async ($, on) => {
+  const reply = '/tmp/mdv-chat/abcdef12/001-1600.md'
+  const files: Record<string, string> = {
+    [reply]: 'Phương án A\n',
+    '/tmp/mdv-chat/abcdef12/.orig/001-1600.md': 'Phương án A\n',
+  }
+  const w = world(on, [], 16, undefined, true, files)
+  w.hasPlugins = true
+  await $.session.start(START)
+  await w.clock.advance(2500)
+  expect(status(files).pendingComments).toBe(0)
+
+  files[reply] = 'Phương án A\n<!-- [markdown-explorer-comment] on "Phương án A": rõ hơn -->\n'
+  w.feed(line('files-changed', { id: 'f1' }))
+  await w.clock.advance(10)
+  expect(status(files).pendingComments).toBe(1)
+  expect(resultOf(files, 'f1')).toBeUndefined()
+})
+
 test('MDV marks a finished answer as waiting until the page opens it, and a stopped turn as idle', async ($, on) => {
   const files: Record<string, string> = {}
   const w = world(on, [], 16, undefined, true, files)
