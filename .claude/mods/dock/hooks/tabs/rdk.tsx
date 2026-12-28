@@ -6,14 +6,12 @@ import type { TabInfo, TabRequest } from '../tab'
 import { AMBER, MUTED, RED } from '../widgets'
 
 // The MDV tab's review loop, served by rdk (reviewdesk) instead of mdv: each
-// reply saved as a file, other markdown copied in beside it, inline comments
-// counted, sent to Claude and stripped. reviewdesk still writes markdown
-// comments inline, in markdown-explorer's format.
-
-const MARK = '[markdown-explorer-comment]'
-// A comment is a whole line the server writes; the marker quoted inside prose is text.
-const COMMENT_LINE = /^\s*<!-- \[markdown-explorer-comment\]/
-const isComment = (line: string) => COMMENT_LINE.test(line)
+// reply saved as a file, other markdown copied in beside it. The comments are
+// reviewdesk's: it keeps them in .reviewdesk/comments.md, and its Claude plugin
+// picks the ones to send, hands them over in a batch file beside the status
+// file, and records how Claude handled each through the reviewdesk_resolve_comment
+// tool, which reaches it through the status file's calls. The dock still finds
+// what the user edited in the browser by comparing each copy with its original.
 // Both servers skip dot folders, so the originals stay out of their explorer.
 const ORIG = '.orig'
 const REPLY = /^(\d{3,})-(\d{4})\.md$/
@@ -46,6 +44,10 @@ const STATUS = 'status.json'
 const PLUGIN_LINE = 'reviewdesk-plugin: '
 const LINE_MAX = 64 * 1024
 const REQUESTS_KEPT = 20
+const ID = /^[A-Za-z0-9_-]{1,64}$/
+// The plugin answers a call within one 500ms read of the status file.
+const CALL_TIMEOUT_MS = 10_000
+const OUTCOMES = ['fixed', 'answered', 'declined'] as const
 
 const pendingAtom = atom({ plugin: 'dock', key: 'rdkPending' } as const, 0)
 const urlAtom = atom({ plugin: 'dock', key: 'rdkUrl' } as const, null as string | null)
@@ -90,6 +92,14 @@ const live = {
 }
 type RequestResult = { id: string; type: string; result: 'accepted' | 'rejected' | 'dropped'; reason?: string }
 let requests: RequestResult[] = []
+// What the dock asks the plugin, kept in the status file until it rolls off.
+type Call = { id: string; type: 'send' | 'resolve'; comment?: string; outcome?: string; note?: string }
+let calls: Call[] = []
+type CallReply = { ok?: boolean; error?: string }
+const waiting = new Map<string, (reply: CallReply) => void>()
+// Comments the plugin says are due, and files with edits the dock found itself.
+let pluginPending = 0
+let editsPending = 0
 
 export const RDK: TabInfo = { id: 'rdk', title: 'RDK' }
 
@@ -178,6 +188,20 @@ async function start($: EngineInterface) {
   if (!saved) await writeTitle($, await defaultTitle($))
   await update($, titleAtom, () => title)
   startServer($, root)
+  await $.tool.register({
+    name: 'reviewdesk_resolve_comment',
+    description: RESOLVE_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'The comment id, as given in square brackets, e.g. c_7f3a2b1c' },
+        outcome: { type: 'string', enum: [...OUTCOMES], description: 'fixed: changed as asked; answered: a question, answered in the note; declined: not done, the reason in the note' },
+        note: { type: 'string', description: 'One or two sentences for the user: what changed, the answer, or why not' },
+      },
+      required: ['id', 'outcome', 'note'],
+      additionalProperties: false,
+    },
+  })
   await $.tool.register({
     name: 'rdk_add_file',
     description:
@@ -342,7 +366,11 @@ function startServer($: EngineInterface, root: string, port?: string) {
 
 const statusPath = (root: string) => `${root}/${ORIG}/${STATUS}`
 
-type PluginRequest = { plugin?: unknown; type?: unknown; data?: { id?: unknown; text?: unknown; path?: unknown } }
+type PluginRequest = {
+  plugin?: unknown
+  type?: unknown
+  data?: { id?: unknown; text?: unknown; path?: unknown; count?: unknown; ok?: unknown; error?: unknown }
+}
 
 function onPluginLine($: EngineInterface, json: string, gen: number) {
   let msg: PluginRequest
@@ -352,35 +380,36 @@ function onPluginLine($: EngineInterface, json: string, gen: number) {
     return
   }
   if (msg.plugin !== 'claude' || typeof msg.type !== 'string' || typeof msg.data?.id !== 'string') return
-  if (msg.type === 'files-changed') {
-    if (gen === generation) void recount($)
+  if (gen !== generation) return
+  const data = msg.data
+  if (msg.type === 'pending') {
+    if (Number.isInteger(data.count) && (data.count as number) >= 0) {
+      pluginPending = data.count as number
+      void refreshPending($)
+    }
     return
   }
-  const request = { type: msg.type, id: msg.data.id, text: msg.data.text, path: msg.data.path }
-  queue =queue.then(() => (gen === generation ? handleRequest($, request) : undefined)).catch(() => undefined)
+  if (msg.type === 'reply') {
+    waiting.get(data.id as string)?.({ ok: data.ok === true, error: typeof data.error === 'string' ? data.error.slice(0, 300) : undefined })
+    return
+  }
+  const request = { type: msg.type, id: data.id as string, text: data.text, path: data.path }
+  queue = queue.then(() => (gen === generation ? handleRequest($, request) : undefined)).catch(() => undefined)
 }
 
-// Outside the request queue: a prompt being submitted holds the queue until the
-// engine takes it, and the page's comment count must not wait behind it. Counts
-// asked for during a count fold into one more after it.
-let recounting: Promise<void> | null = null
-let isRecountAgain = false
-async function recount($: EngineInterface) {
-  if (recounting) {
-    isRecountAgain = true
-    return
-  }
-  recounting = (async () => {
-    do {
-      isRecountAgain = false
-      await refreshPending($)
-      await writeStatus($)
-    } while (isRecountAgain)
-  })()
-    .catch(() => undefined)
-    .finally(() => {
-      recounting = null
-    })
+/** One call to the plugin through the status file, answered by its reply line. */
+async function callPlugin($: EngineInterface, call: Omit<Call, 'id'>): Promise<CallReply> {
+  if (!isPluginOk || isPluginRefused || !(await read($, urlAtom))) return { ok: false, error: `${cmd} chưa chạy với plugin Claude` }
+  const id = `k${(await $.clock.now()).toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  const answered = new Promise<CallReply>(resolve => {
+    waiting.set(id, resolve)
+    $.clock.after(CALL_TIMEOUT_MS, () => resolve({ ok: false, error: `${cmd} không trả lời` }))
+  })
+  calls = [...calls, { id, ...call }].slice(-REQUESTS_KEPT)
+  await writeStatus($)
+  const reply = await answered
+  waiting.delete(id)
+  return reply
 }
 
 function busyReason(): string | null {
@@ -416,7 +445,7 @@ async function handleRequest($: EngineInterface, req: { type: string; id: string
       await writeStatus($)
       try {
         if (req.type === 'send-comments') {
-          const built = await buildFeedback($)
+          const built = await buildFeedback($, req.id)
           if (typeof built === 'string') return await answer('rejected', built)
           // what the page's prompt box held when the comments were sent, last
           const extra = typeof req.text === 'string' ? req.text.trim() : ''
@@ -458,9 +487,11 @@ async function writeStatus($: EngineInterface) {
         busy: live.isProcessing,
         canStop: live.isRunning && live.turnId !== null,
         turnStartedAt: live.startedAt,
-        pendingComments: await read($, pendingAtom),
+        // the plugin adds the comments it counts itself
+        pendingComments: editsPending,
         lastReply: (await replyFiles($)).at(-1) ?? null,
         requests,
+        calls,
       }
       await $.fs.write(`${path}.tmp`, JSON.stringify(body))
       await $.fs.rename(`${path}.tmp`, path)
@@ -705,10 +736,6 @@ async function markCompacted($: EngineInterface, kept: string[]) {
   await $.fs.write(`${root}/${ORIG}/${COMPACTED}`, JSON.stringify([...marked]))
 }
 
-function withoutComments(src: string) {
-  return src.split('\n').filter(l => !isComment(l))
-}
-
 // Lines removed and added between two versions, by longest common subsequence.
 function lineDiff(a: string[], b: string[]) {
   const n = a.length
@@ -735,70 +762,36 @@ function lineDiff(a: string[], b: string[]) {
   return out
 }
 
-function parseRemark(line: string) {
-  const m = /:\s*([\s\S]*?)\s*-->\s*$/.exec(line.slice(line.indexOf(MARK)))
-  return (m?.[1] ?? '').replace(/<br>/g, '\n   ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
-}
-
-function parseComment(line: string) {
-  const m = /on "((?:[^"\\]|\\.)*)":\s*([\s\S]*?)\s*-->\s*$/.exec(line)
-  if (!m) return line.trim()
-  const quote = (m[1] ?? '').replace(/\\(.)/g, '$1')
-  const remark = (m[2] ?? '')
-    .replace(/<br>/g, '\n   ')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-  return `"${quote}" --> ${remark}`
-}
-
 type Feedback = {
   name: string
   /** the tracked file's source; absent for a reply */
   source?: string
   isMissing?: boolean
-  general: string[]
-  comments: string[]
   edits: string[]
-  clean: string
-  opening: string
-  /** the file as it was read, to tell whether it changed before the comments are stripped */
+  /** the file as it was read, to tell whether it changed before its original moves forward */
   src: string
+}
+
+type BatchComment = {
+  id: string
+  path: string
+  location: string
+  quote: string
+  text: string
+  replies: { author: string; time: string; text: string }[]
 }
 
 async function feedbackOf($: EngineInterface, name: string, path: string, origPath: string): Promise<Feedback | null> {
   const src = await $.fs.read(path).catch(() => null)
   if (src === null) return null
   const orig = await $.fs.read(origPath).catch(() => null)
-  const lines = src.split('\n')
-  const footerAt = lines.findIndex(l => l.trim() === GENERAL)
-  const general: string[] = []
-  const comments: string[] = []
-  // A comment line already in the original came with the file, not from the
-  // user: a tracked source or a reply quoting one can carry it. Sending it would
-  // put someone else's words in the user's mouth, so only lines past the
-  // original's count go. Without an original nothing tells the two apart, and
-  // nothing goes. Lines are compared trimmed: a save in the browser rewrites every line
-  // ending to the file's dominant one and may reindent, and a planted line that
-  // gained a \r must still be known as planted.
-  const inOrig = new Map<string, number>()
-  for (const l of orig?.split('\n') ?? []) if (isComment(l)) inOrig.set(l.trim(), (inOrig.get(l.trim()) ?? 0) + 1)
-  lines.forEach((l, k) => {
-    if (!isComment(l) || orig === null) return
-    const left = inOrig.get(l.trim()) ?? 0
-    if (left > 0) return void inOrig.set(l.trim(), left - 1)
-    if (footerAt !== -1 && k > footerAt) general.push(parseRemark(l))
-    else comments.push(parseComment(l))
-  })
-  const kept = withoutComments(src)
-  const bare = (ls: string[]) => ls.map(l => l.replace(/\r$/, ''))
-  const edits = orig === null ? [] : lineDiff(bare(withoutComments(orig)), bare(kept))
-  if (general.length === 0 && comments.length === 0 && edits.length === 0) return null
-  const first = (orig ?? src).split('\n').find(l => l.trim() !== '') ?? ''
-  const opening = oneLine(first.replace(/[#*`>_]/g, '')).trim().slice(0, 50)
-  return { name, general, comments, edits, clean: kept.join('\n'), opening, src }
+  if (orig === null) return null
+  const bare = (text: string) => text.split('\n').map(l => l.replace(/\r$/, ''))
+  const edits = lineDiff(bare(orig), bare(src))
+  return edits.length === 0 ? null : { name, edits, src }
 }
 
+/** Every reply and tracked file the user edited in the browser. */
 async function collect($: EngineInterface): Promise<Feedback[]> {
   const root = await sessionDir($)
   const found: Feedback[] = []
@@ -814,54 +807,94 @@ async function collect($: EngineInterface): Promise<Feedback[]> {
 }
 
 async function refreshPending($: EngineInterface) {
-  const count = (await collect($)).reduce((n, f) => n + f.general.length + f.comments.length + (f.edits.length ? 1 : 0), 0)
-  if (count !== (await read($, pendingAtom))) await update($, pendingAtom, () => count)
+  editsPending = (await collect($)).length
+  const count = pluginPending + editsPending
+  if (count !== (await read($, pendingAtom))) {
+    await update($, pendingAtom, () => count)
+    await writeStatus($)
+  }
+}
+
+/** The comments the plugin put in a batch file for request `id`, read once. */
+async function readBatch($: EngineInterface, id: string): Promise<BatchComment[]> {
+  if (!ID.test(id)) return []
+  const path = `${await sessionDir($)}/${ORIG}/batch-${id}.json`
+  const raw = await $.fs.read(path).catch(() => null)
+  if (raw === null) return []
+  await $.fs.remove(path).catch(() => undefined)
+  try {
+    const parsed = JSON.parse(raw) as { comments?: unknown }
+    return Array.isArray(parsed.comments) ? (parsed.comments as BatchComment[]).filter(c => typeof c?.id === 'string' && typeof c.path === 'string') : []
+  } catch {
+    return []
+  }
 }
 
 type Built = { text: string; found: Feedback[]; total: number }
 
-// Every reply's and file's comments as one prompt, or why there is none.
-async function buildFeedback($: EngineInterface): Promise<Built | string> {
+/** A comment's words in the prompt: one line each part, marked off, never spliced in bare. */
+const quoted = (text: string) => `"${oneLine(text)}"`
+const indented = (text: string) => text.split('\n').map(l => `   ${oneLine(l)}`).join('\n')
+
+// The batch's comments and the browser edits as one prompt, or why there is none.
+async function buildFeedback($: EngineInterface, batchId?: string): Promise<Built | string> {
   const error = await read($, errorAtom)
   if (error) return `${error}. Install: ${INSTALL} (${REPO})`
   const root = await sessionDir($)
+  const comments = batchId ? await readBatch($, batchId) : []
   const found = await collect($)
-  if (found.length === 0) return `No comments or edits found. Save in ${cmd} first.`
+  if (comments.length === 0 && found.length === 0) return `No comments or edits found. Save in ${cmd} first.`
 
   const compacted = new Set(await readCompacted($))
-  const latest = (await replyFiles($)).at(-1)
-  // Claude reads an unheaded group as about the reply it just wrote.
-  const isLatestOnly = found.length === 1 && !found[0]!.source && found[0]!.name === latest && !compacted.has(latest)
-  const hasEdits = found.some(f => f.edits.length > 0)
-  const hasFiles = found.some(f => f.source)
+  const tracked = await readManifest($)
+  const replies = await replyFiles($)
+  const latest = replies.at(-1)
+  // What a path in the batch is to Claude: a reply it wrote, or the source of a copy.
+  const label = async (path: string) => {
+    if (replies.includes(path)) {
+      const orig = await $.fs.read(`${root}/${ORIG}/${path}`).catch(() => '')
+      const first = orig.split('\n').find(l => l.trim() !== '') ?? ''
+      const opening = oneLine(first.replace(/[#*`>_]/g, '')).trim().slice(0, 50)
+      const gone = compacted.has(path) ? `\nCâu trả lời này đã bị nén khỏi context, đọc ${root}/${path}` : ''
+      return `Về câu trả lời mở đầu "${opening}":${gone}`
+    }
+    const copy = path.startsWith(`${FILES}/`) ? tracked.find(t => t.name === path.slice(FILES.length + 1)) : undefined
+    return `Về file ${oneLine(copy?.source ?? `${root}/${path}`)}:`
+  }
 
   const parts = [
-    (hasFiles
-      ? 'Comment của tôi trên các câu trả lời và file của bạn. Mỗi dòng "quote" --> comment: quote trích từ câu trả lời hoặc file ở tiêu đề nhóm, '
-      : 'Comment của tôi trên các câu trả lời của bạn. Mỗi dòng "quote" --> comment: quote trích từ câu trả lời của bạn, ') +
-      'đã bỏ định dạng, đoạn dài rút thành đầu … cuối; comment là việc cần làm hoặc câu hỏi về đoạn đó.' +
-      (hasEdits ? ' Dòng - và + là chỗ tôi sửa thẳng.' : ''),
+    'Comment của tôi trên các câu trả lời và file của bạn. Mỗi comment có id trong ngoặc vuông, đoạn trích trong ngoặc kép ' +
+      '(đã bỏ định dạng, đoạn dài rút thành đầu … cuối), rồi việc cần làm hoặc câu hỏi về đoạn đó. ' +
+      'Xử lý xong comment nào thì gọi tool reviewdesk_resolve_comment cho comment đó.' +
+      (found.length > 0 ? ' Dòng - và + là chỗ tôi sửa thẳng.' : ''),
   ]
-  for (const f of found) {
-    const lines: string[] = []
-    if (f.source) {
-      lines.push(`Về file ${oneLine(f.source)}:`)
-      if (f.isMissing) lines.push('File gốc không còn ở đường dẫn này.')
-    } else if (!isLatestOnly) lines.push(`Về câu trả lời mở đầu "${f.opening}":`)
-    if (!f.source && compacted.has(f.name)) lines.push(`Câu trả lời này đã bị nén khỏi context, đọc ${root}/${f.name}`)
-    f.comments.forEach((c, k) => lines.push(`${k + 1}. ${c}`))
-    if (f.edits.length) lines.push(`Tôi sửa trực tiếp:\n${f.edits.join('\n')}`)
-    f.general.forEach(g => lines.push(`Nhận xét chung: ${g}`))
+  const byPath = new Map<string, BatchComment[]>()
+  for (const c of comments) byPath.set(c.path, [...(byPath.get(c.path) ?? []), c])
+  // Claude reads an unheaded group as about the reply it just wrote.
+  const isLatestOnly = found.length === 0 && byPath.size === 1 && [...byPath.keys()][0] === latest && !compacted.has(latest!)
+  for (const [path, list] of byPath) {
+    const lines: string[] = isLatestOnly ? [] : [await label(path)]
+    for (const c of list) {
+      // a remark on the footer is about the whole reply, with no passage to quote
+      const isGeneral = c.quote !== '' && GENERAL.includes(c.quote)
+      lines.push(isGeneral ? `[${c.id}] Nhận xét chung:` : `[${c.id}] ${quoted(c.quote)} -->`)
+      lines.push(indented(c.text))
+      for (const r of c.replies ?? []) lines.push(`   (${oneLine(r.author)} ${oneLine(r.time)}: ${oneLine(r.text)})`)
+    }
     parts.push(lines.join('\n'))
   }
-  const total = found.reduce((n, f) => n + f.general.length + f.comments.length, 0)
-  return { text: parts.join('\n\n'), found, total }
+  for (const f of found) {
+    const head = f.source ? `Về file ${oneLine(f.source)}:${f.isMissing ? '\nFile gốc không còn ở đường dẫn này.' : ''}` : await label(f.name)
+    parts.push(`${head}\nTôi sửa trực tiếp:\n${f.edits.join('\n')}`)
+  }
+  return { text: parts.join('\n\n'), found, total: comments.length }
 }
 
-// Submits the prompt, and only once it entered strips the comments from the
-// files and moves each original forward, so nothing is sent twice and nothing
-// is lost to a prompt that was dropped. A file saved again since the prompt was
-// built keeps its comments: they go out with the next send.
+// Submits the prompt, and only once it entered moves each edited file's
+// original forward, so an edit is not sent twice and nothing is lost to a
+// prompt that was dropped. A file saved again since the prompt was built keeps
+// its original: the newer edit goes out with the next send. The comments are
+// the plugin's: it marks them sent when it reads this request's result.
 async function submitFeedback($: EngineInterface, built: Built): Promise<{ drop?: string }> {
   const result = await $.prompt.submit({ text: built.text, asUser: true })
   if (result.drop !== undefined) return { drop: result.drop }
@@ -870,8 +903,7 @@ async function submitFeedback($: EngineInterface, built: Built): Promise<{ drop?
   for (const f of built.found) {
     const sub = f.source ? `${FILES}/` : ''
     if ((await $.fs.read(`${root}/${sub}${f.name}`).catch(() => null)) !== f.src) continue
-    await $.fs.write(`${root}/${sub}${f.name}`, f.clean)
-    await $.fs.write(`${root}/${ORIG}/${sub}${f.name}`, f.clean)
+    await $.fs.write(`${root}/${ORIG}/${sub}${f.name}`, f.src)
     // the copy is brought back to its source on the next tick, which drops
     // edits made in the browser once Claude has them
     const t = f.source ? tracked.find(x => x.name === f.name) : undefined
@@ -883,11 +915,19 @@ async function submitFeedback($: EngineInterface, built: Built): Promise<{ drop?
   return {}
 }
 
-// The CLI's send button. A press hook holds the turn, and submitting inside it
-// would wait on itself, so the prompt goes out from the queue once the hook has
+// The CLI's send button. The comments are the plugin's to pick, so with the
+// plugin it asks for them and the send comes back as a request like the page's.
+// A press hook holds the turn, and submitting inside it would wait on itself,
+// so without the plugin the prompt goes out from the queue once the hook has
 // returned; the queue is the one web requests use.
 async function sendFeedback($: EngineInterface) {
   if (live.isProcessing) return `Đang gửi một yêu cầu từ trang ${cmd}, thử lại sau.`
+  if (isPluginOk && !isPluginRefused) {
+    $.clock.after(0, () => {
+      void callPlugin($, { type: 'send' }).then(r => (r.ok === false && r.error ? $.ui.toast(r.error) : undefined))
+    })
+    return `Đang gửi comment từ ${cmd}.`
+  }
   const built = await buildFeedback($)
   if (typeof built === 'string') return built
   $.clock.after(0, () => {
@@ -905,7 +945,7 @@ async function sendFeedback($: EngineInterface) {
       })
       .catch(() => undefined)
   })
-  return `Sent ${built.total} comment(s) from ${built.found.length} file(s).`
+  return `Sent edits from ${built.found.length} file(s).`
 }
 
 // macOS opens a URL with open, Linux with xdg-open. The URL goes in as $1, so
@@ -989,6 +1029,24 @@ async function render($: EngineInterface, ui: ElementTable): Promise<RenderNode>
       </Text>
     </Box>
   )
+}
+
+const RESOLVE_DESCRIPTION = [
+  'Record how you handled one review comment the user sent from reviewdesk (rdk). The comments arrive in a prompt, each with its id in square brackets, the passage it is on in quotes, and the request under it.',
+  'Read the whole document and every comment on it before changing anything: one comment can bear on another. Make the change each one asks for and nothing beyond it. The quote is rendered text, without markdown marks, and a long one keeps only its two ends joined by " … ", so match it loosely.',
+  'Then call this once per comment: fixed when you changed the passage as asked, answered when it was a question (the answer goes in the note), declined when you did not do it (the reason goes in the note). A comment that is ambiguous is answered with the question you need settled, not guessed at.',
+  'The comment stays in .reviewdesk/comments.md under the reviewed folder until the user accepts or reopens it; never edit that file yourself. A comment you were not sent is refused.',
+].join(' ')
+
+/** mcp__dock__reviewdesk_resolve_comment: the dock's tool.run hook for it lands here. */
+export async function rdkResolveComment($: EngineInterface, input: { id?: unknown; outcome?: unknown; note?: unknown }): Promise<string> {
+  const id = typeof input.id === 'string' ? input.id.trim() : ''
+  const outcome = typeof input.outcome === 'string' ? input.outcome : ''
+  if (!/^c_[0-9a-f]{4,16}$/.test(id)) return 'id must be a comment id such as c_7f3a2b1c'
+  if (!(OUTCOMES as readonly string[]).includes(outcome)) return `outcome must be one of ${OUTCOMES.join(', ')}`
+  const note = typeof input.note === 'string' ? input.note : ''
+  const reply = await callPlugin($, { type: 'resolve', comment: id, outcome, note })
+  return reply.ok ? `Recorded ${id} as ${outcome}.` : `Not recorded: ${reply.error ?? 'unknown error'}`
 }
 
 /** mcp__dock__rdk_add_file: the dock's tool.run hook for it lands here. */
