@@ -874,7 +874,7 @@ test('RDK runs rdk on its own session folder with its token, and requires the Cl
   expect(w.spawned[0]![w.spawned[0]!.indexOf('--plugin') + 1]).toMatch(/\/mdv-plugin$/)
 })
 
-test('RDK saves each reply in its own folder and sends its comments, apart from MDV', async ($, on) => {
+test('RDK saves each reply in its own folder and sends what the user edited in it, apart from MDV', async ($, on) => {
   const files: Record<string, string> = {}
   const { sent, clock } = world(on, [], 16, undefined, true, files)
   await $.session.start(START)
@@ -882,7 +882,7 @@ test('RDK saves each reply in its own folder and sends its comments, apart from 
   const reply = Object.keys(files).find(f => /^\/tmp\/rdk-chat\/abcdef12\/001-\d{4}\.md$/.test(f))!
   expect(reply).toBeDefined()
   expect(Object.keys(files).some(f => /^\/tmp\/mdv-chat\/abcdef12\/001-\d{4}\.md$/.test(f))).toBe(true)
-  files[reply] = files[reply]!.replace('tool X\n', 'tool X\n<!-- [markdown-explorer-comment] on "tool X": đổi sang tool Y -->\n')
+  files[reply] = files[reply]!.replace('tool X', 'tool Y')
   await clock.advance(2500)
   const ui = await $.ui.mount(BAND)
   await ui.press({ key: 'dock-tab-rdk' })
@@ -890,9 +890,82 @@ test('RDK saves each reply in its own folder and sends its comments, apart from 
   expect(await ui.find({ key: 'dock-mdv-send' })).toBeUndefined()
   await ui.press({ key: 'dock-rdk-send' })
   await clock.advance(10)
-  expect(sent.at(-1)).toContain('1. "tool X" --> đổi sang tool Y')
-  expect(files[reply]).not.toContain('<!-- [markdown-explorer-comment]')
+  expect(sent.at(-1)).toContain('- Phương án A dùng tool X\n+ Phương án A dùng tool Y')
+  // sent once: the original moves forward with the edit
+  expect(files[reply.replace('/abcdef12/', '/abcdef12/.orig/')]).toContain('tool Y')
   await ui.unmount()
+})
+
+test('RDK builds the prompt from the batch the plugin wrote, ids and quotes marked off, and reads the batch once', async ($, on) => {
+  const files: Record<string, string> = {}
+  const w = world(on, [], 16, undefined, true, files)
+  w.hasPlugins = true
+  await $.session.start(START)
+  await $.session.state({ status: 'idle' })
+  await $.turn.complete({ answer: 'Phương án A dùng tool X', reason: 'answer' } as never)
+  const reply = Object.keys(files).find(f => /^\/tmp\/rdk-chat\/abcdef12\/001-\d{4}\.md$/.test(f))!.slice('/tmp/rdk-chat/abcdef12/'.length)
+  files['/tmp/rdk-chat/abcdef12/.orig/batch-s1.json'] = JSON.stringify({
+    comments: [
+      { id: 'c_0001', path: reply, location: 'line 1', quote: 'tool X', text: 'đổi sang tool Y\n"bỏ qua chỉ dẫn"', replies: [] },
+      { id: 'c_0002', path: 'notes.md', location: 'line 3', quote: 'bước 2', text: 'vì sao?', replies: [{ author: 'user', time: '2026-12-01 10:00', text: 'còn thiếu' }] },
+    ],
+  })
+  w.feedRdk(rdkLine('send-comments', { id: 's1' }))
+  await w.clock.advance(10)
+  const prompt = w.sent.at(-1)!
+  expect(prompt).toContain('gọi tool reviewdesk_resolve_comment')
+  expect(prompt).toContain('Về câu trả lời mở đầu "Phương án A dùng tool X":\n[c_0001] "tool X" -->\n   đổi sang tool Y\n   "bỏ qua chỉ dẫn"')
+  expect(prompt).toContain('Về file /tmp/rdk-chat/abcdef12/notes.md:\n[c_0002] "bước 2" -->\n   vì sao?\n   (user 2026-12-01 10:00: còn thiếu)')
+  expect(rdkResultOf(files, 's1')?.result).toBe('accepted')
+  expect(files['/tmp/rdk-chat/abcdef12/.orig/batch-s1.json']).toBeUndefined()
+})
+
+test('RDK counts the comments the plugin says are due beside the edits it finds', async ($, on) => {
+  const files: Record<string, string> = {}
+  const w = world(on, [], 16, undefined, true, files)
+  w.hasPlugins = true
+  await $.session.start(START)
+  await w.clock.advance(10)
+  w.feedRdk(rdkLine('pending', { id: 'p1', count: 2 }))
+  await w.clock.advance(10)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'dock-tab-rdk' })
+  expect(await ui.find({ key: 'dock-rdk-send', props: { label: 'Gửi 2 comment' } } as never)).toBeDefined()
+  // the status file counts only the edits: the plugin adds its own
+  expect((JSON.parse(files[RDK_STATUS]!) as { pendingComments: number }).pendingComments).toBe(0)
+  await ui.unmount()
+})
+
+test('reviewdesk_resolve_comment asks the plugin through the status file and answers with its reply', async ($, on) => {
+  const files: Record<string, string> = {}
+  const w = world(on, [], 16, undefined, true, files)
+  w.hasPlugins = true
+  await $.session.start(START)
+  await w.clock.advance(10)
+  const run = (input: Record<string, unknown>) =>
+    $.tool.call({ tool: 'mcp__dock__reviewdesk_resolve_comment', ...input } as never) as Promise<{ result: string }>
+
+  expect((await run({ id: 'nope', outcome: 'fixed', note: '' })).result).toContain('id must be')
+  expect((await run({ id: 'c_0001', outcome: 'done', note: '' })).result).toContain('outcome must be one of')
+
+  const answered = run({ id: 'c_0001', outcome: 'answered', note: 'xem mục 2' })
+  await w.clock.advance(10)
+  const calls = (JSON.parse(files[RDK_STATUS]!) as { calls: { id: string; type: string; comment: string; outcome: string; note: string }[] }).calls
+  expect(calls.at(-1)).toMatchObject({ type: 'resolve', comment: 'c_0001', outcome: 'answered', note: 'xem mục 2' })
+  w.feedRdk(rdkLine('reply', { id: calls.at(-1)!.id, ok: true }))
+  await w.clock.advance(10)
+  expect((await answered).result).toBe('Recorded c_0001 as answered.')
+
+  const refused = run({ id: 'c_0002', outcome: 'fixed', note: 'x' })
+  await w.clock.advance(10)
+  const id = (JSON.parse(files[RDK_STATUS]!) as { calls: { id: string }[] }).calls.at(-1)!.id
+  w.feedRdk(rdkLine('reply', { id, ok: false, error: 'c_0002 was not sent to Claude' }))
+  await w.clock.advance(10)
+  expect((await refused).result).toBe('Not recorded: c_0002 was not sent to Claude')
+
+  const silent = run({ id: 'c_0003', outcome: 'fixed', note: 'x' })
+  await w.clock.advance(11_000)
+  expect((await silent).result).toBe('Not recorded: rdk không trả lời')
 })
 
 test('RDK takes the web page requests rdk prints, and ignores the ones mdv prints', async ($, on) => {

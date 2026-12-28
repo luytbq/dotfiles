@@ -240,7 +240,9 @@ alt+shift+a focus vào dock. Trong dock, Tab hoặc mũi tên trái phải chuy�
 
 ## 14. Tab RDK
 
-Tab RDK đứng ngay sau tab MDV và làm đúng mọi việc của tab MDV ở các mục trên, nhưng chạy rdk (reviewdesk, bản kế nhiệm của mdv) thay cho mdv. Hai tab chạy song song trong giai đoạn chuyển từ mdv sang rdk; khi bỏ mdv thì xoá tab MDV và file hooks/tabs/mdv.tsx. reviewdesk vẫn ghi comment markdown thẳng vào file theo định dạng [markdown-explorer-comment], nên cách gom, gửi và xoá comment không đổi.
+Tab RDK đứng ngay sau tab MDV và làm mọi việc của tab MDV ở các mục trên, nhưng chạy rdk (reviewdesk, bản kế nhiệm của mdv) thay cho mdv. Hai tab chạy song song trong giai đoạn chuyển từ mdv sang rdk; khi bỏ mdv thì xoá tab MDV và file hooks/tabs/mdv.tsx.
+
+Khác biệt lớn nhất là comment. reviewdesk không ghi comment vào file được review mà giữ trong .reviewdesk/comments.md của thư mục phiên, kèm id, trạng thái và lịch sử trả lời. Tab RDK không đọc file đó: plugin Claude của reviewdesk chọn comment cần gửi và giữ sổ comment đã gửi. Tab chỉ còn tự tìm chỗ người dùng sửa thẳng trên trang, bằng cách so mỗi bản sao với bản gốc trong .orig như mục 8.
 
 Hai tab độc lập hoàn toàn, mỗi tab có thư mục phiên, server, cổng, token và comment riêng:
 
@@ -256,5 +258,8 @@ Hai tab độc lập hoàn toàn, mỗi tab có thư mục phiên, server, cổn
 
 1. Mỗi câu trả lời được ghi vào cả hai thư mục phiên. Một file .md do Write hoặc Edit ghi được thêm vào review của cả hai tab.
 2. Plugin Claude nằm sẵn trong gói reviewdesk nên luôn khớp phiên bản với rdk đang chạy. Người dùng bật nó một lần bằng rdk plugin enable claude; mod không bao giờ tự sửa danh sách plugin của reviewdesk. Khi rdk trả lời --plugin-api, tab chạy rdk kèm --require-plugin claude và --plugin-opt claude.status=<file trạng thái>. Plugin chưa bật thì rdk dừng với dòng "plugin claude: not enabled; run rdk plugin enable claude": tab chạy lại rdk không kèm hai cờ đó và hiện dòng này, đúng như mục 8a bước 6.
-3. Comment gửi từ tab nào thì chỉ xoá khỏi file của tab đó. Comment trên tab MDV và tab RDK là hai tập riêng.
+3. Comment trên tab MDV và tab RDK là hai tập riêng. Tab RDK không bao giờ xoá comment: comment ở lại trong .reviewdesk/comments.md tới khi người dùng bấm Accept hoặc Reopen trên trang.
 4. /rename đổi title của cả hai tab.
+5. Gửi comment. Plugin ghi các comment cần gửi vào file batch-<id>.json cạnh file trạng thái rồi in dòng send-comments mang id đó. Tab đọc file batch một lần rồi xoá, dựng prompt gồm mỗi comment một dòng [id] "đoạn trích" -->, nội dung comment thụt lề bên dưới, lịch sử trả lời trong ngoặc, cùng các dòng - và + của chỗ sửa thẳng. Comment được nhóm theo file: câu trả lời thì ghi câu mở đầu của nó, file theo dõi thì ghi đường dẫn nguồn qua manifest. Plugin đánh dấu comment là đã gửi khi đọc thấy yêu cầu đó được nhận trong file trạng thái, nên prompt bị bỏ thì comment vẫn chờ gửi.
+6. Nút Gửi N comment trên CLI. Số N là số comment plugin báo qua dòng pending cộng số file có chỗ sửa thẳng. Trường pendingComments trong file trạng thái chỉ đếm chỗ sửa thẳng, vì plugin tự cộng phần của nó. Bấm nút thì tab ghi một lệnh send vào danh sách calls của file trạng thái; plugin trả lời bằng một yêu cầu send-comments như khi bấm trên trang. Không có plugin thì nút chỉ gửi chỗ sửa thẳng.
+7. Tool reviewdesk_resolve_comment(id, outcome, note) cho Claude ghi lại cách xử lý một comment: fixed, answered hoặc declined. Tab ghi một lệnh resolve vào calls rồi chờ dòng reply mang đúng id, tối đa 10 giây. Plugin chỉ nhận comment đã gửi cho Claude, ghi kết quả qua api.comments.resolve với người xử lý là claude, và trả lời ok hoặc lý do từ chối. Tool trả lại đúng câu đó cho Claude.
