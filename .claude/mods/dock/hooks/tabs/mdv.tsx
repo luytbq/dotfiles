@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { ElementTable, EngineInterface, RenderNode } from 'claude-code'
 
-import type { FileStatus, MdvFile } from '../../types'
+import type { FileStatus, ReviewFile } from '../../types'
 import type { TabInfo, TabRequest } from '../tab'
 import { AMBER, MUTED, RED } from '../widgets'
 
@@ -47,7 +47,7 @@ const errorAtom = atom({ plugin: 'dock', key: 'mdvError' } as const, null as str
 const titleAtom = atom({ plugin: 'dock', key: 'mdvTitle' } as const, null as string | null)
 // false while mdv is older than --title (markdown-explorer 0.1.15)
 const titleOkAtom = atom({ plugin: 'dock', key: 'mdvTitleOk' } as const, false)
-const filesAtom = atom({ plugin: 'dock', key: 'mdvFiles' } as const, [] as MdvFile[])
+const filesAtom = atom({ plugin: 'dock', key: 'mdvFiles' } as const, [] as ReviewFile[])
 // mdv's access token, one for the whole session so a restart on the same port
 // keeps the tabs already open signed in
 const tokenAtom = atom({ plugin: 'dock', key: 'mdvToken' } as const, null as string | null)
@@ -548,7 +548,7 @@ async function replaceFallbackTitle($: EngineInterface) {
   if (await read($, titleOkAtom)) await restartServer($)
 }
 
-type Tracked = MdvFile & { by: 'auto' | 'ai' | 'user'; addedAt: number; mtimeMs: number; size: number }
+type Tracked = ReviewFile & { by: 'auto' | 'ai' | 'user'; addedAt: number; mtimeMs: number; size: number }
 
 async function readManifest($: EngineInterface): Promise<Tracked[]> {
   const raw = await $.fs.read(`${await sessionDir($)}/${ORIG}/${MANIFEST}`).catch(() => '[]')
@@ -564,7 +564,7 @@ async function writeManifest($: EngineInterface, files: Tracked[]) {
   await update($, filesAtom, () => views(files))
 }
 
-const views = (files: Tracked[]): MdvFile[] => files.map(({ name, source, status }) => ({ name, source, status }))
+const views = (files: Tracked[]): ReviewFile[] => files.map(({ name, source, status }) => ({ name, source, status }))
 
 // A path or heading goes into the prompt as one line of a heading. A newline in
 // it would start a line of its own, which Claude reads as the user's words.

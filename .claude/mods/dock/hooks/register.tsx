@@ -3,14 +3,15 @@ import type { EngineInterface, PromptComposeSection, Register } from 'claude-cod
 
 import type { TabInfo, TabReplyOf, TabRequest } from './tab'
 import { LIMIT, limitTab } from './tabs/limit'
-import { MDV, mdvAddFile, mdvTab, renameTitle } from './tabs/mdv'
+import { MDV, mdvAddFile, mdvTab, renameTitle as mdvRenameTitle } from './tabs/mdv'
+import { RDK, rdkAddFile, rdkRenameTitle, rdkTab } from './tabs/rdk'
 import { TOOLS, drawPlan, planGroup, planResult, planUse, toolsTab } from './tabs/tools'
 import { USAGE, usageTab } from './tabs/usage'
 import { Rule, TabBar } from './widgets'
 
 // A new tab is a module under ./tabs: its TabInfo goes in TABS (the order drawn)
 // and its handler in a case of dispatch.
-const TABS: TabInfo[] = [USAGE, TOOLS, LIMIT, MDV]
+const TABS: TabInfo[] = [USAGE, TOOLS, LIMIT, MDV, RDK]
 
 async function dispatch($: EngineInterface, id: string, req: TabRequest): Promise<unknown> {
   switch (id) {
@@ -22,6 +23,8 @@ async function dispatch($: EngineInterface, id: string, req: TabRequest): Promis
       return limitTab($, req)
     case MDV.id:
       return mdvTab($, req)
+    case RDK.id:
+      return rdkTab($, req)
     default:
       return undefined
   }
@@ -117,12 +120,18 @@ export const register: Register = on => {
 
   on('command.run', { command: 'rename' }, async ($, e, next) => {
     const result = await next(e)
-    await renameTitle($, e.args).catch(() => undefined)
+    await mdvRenameTitle($, e.args).catch(() => undefined)
+    await rdkRenameTitle($, e.args).catch(() => undefined)
     return result
   })
 
   on('tool.run', { tool: 'mcp__dock__mdv_add_file' }, async ($, e) => {
     const text = await mdvAddFile($, String((e as { path?: unknown }).path ?? '')).catch((err: unknown) => `mdv_add_file failed: ${String(err)}`)
+    return { result: text, content: [{ type: 'text', text }] }
+  })
+
+  on('tool.run', { tool: 'mcp__dock__rdk_add_file' }, async ($, e) => {
+    const text = await rdkAddFile($, String((e as { path?: unknown }).path ?? '')).catch((err: unknown) => `rdk_add_file failed: ${String(err)}`)
     return { result: text, content: [{ type: 'text', text }] }
   })
 

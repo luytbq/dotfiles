@@ -237,3 +237,24 @@ alt+shift+a focus vào dock. Trong dock, Tab hoặc mũi tên trái phải chuy�
 3. Compaction chạy ngay sau khi tin nhắn đã gửi đi thì tin nhắn không có đường dẫn file. Claude sẽ không tìm được quote, và phải nói rõ là không tìm được rồi hỏi lại người dùng.
 4. Mod nạp lại hoặc phiên khởi động lại thì mdv chạy với cổng mới, và tab trình duyệt cũ không còn dùng được.
 5. Tab chỉ liệt kê 5 file theo dõi. Các file còn lại vẫn được đồng bộ và vẫn hiện trong thư mục files/ trên mdv.
+
+## 14. Tab RDK
+
+Tab RDK đứng ngay sau tab MDV và làm đúng mọi việc của tab MDV ở các mục trên, nhưng chạy rdk (reviewdesk, bản kế nhiệm của mdv) thay cho mdv. Hai tab chạy song song trong giai đoạn chuyển từ mdv sang rdk; khi bỏ mdv thì xoá tab MDV và file hooks/tabs/mdv.tsx. reviewdesk vẫn ghi comment markdown thẳng vào file theo định dạng [markdown-explorer-comment], nên cách gom, gửi và xoá comment không đổi.
+
+Hai tab độc lập hoàn toàn, mỗi tab có thư mục phiên, server, cổng, token và comment riêng:
+
+| | Tab MDV | Tab RDK |
+|---|---|---|
+| Lệnh | mdv | rdk |
+| Thư mục phiên | mdv-chat | rdk-chat |
+| Biến môi trường token | MDV_TOKEN | REVIEWDESK_TOKEN |
+| Plugin Claude | thư mục mdv-plugin của mod, truyền bằng --plugin | plugin claude có sẵn trong gói reviewdesk, bật một lần bằng rdk plugin enable claude, tab truyền --require-plugin claude |
+| Tiền tố dòng yêu cầu trên stdout | mdv-plugin: | reviewdesk-plugin: |
+| Tool cho Claude | mdv_add_file | rdk_add_file |
+| Lệnh cài | npm install -g markdown-explorer | npm install -g reviewdesk |
+
+1. Mỗi câu trả lời được ghi vào cả hai thư mục phiên. Một file .md do Write hoặc Edit ghi được thêm vào review của cả hai tab.
+2. Plugin Claude nằm sẵn trong gói reviewdesk nên luôn khớp phiên bản với rdk đang chạy. Người dùng bật nó một lần bằng rdk plugin enable claude; mod không bao giờ tự sửa danh sách plugin của reviewdesk. Khi rdk trả lời --plugin-api, tab chạy rdk kèm --require-plugin claude và --plugin-opt claude.status=<file trạng thái>. Plugin chưa bật thì rdk dừng với dòng "plugin claude: not enabled; run rdk plugin enable claude": tab chạy lại rdk không kèm hai cờ đó và hiện dòng này, đúng như mục 8a bước 6.
+3. Comment gửi từ tab nào thì chỉ xoá khỏi file của tab đó. Comment trên tab MDV và tab RDK là hai tập riêng.
+4. /rename đổi title của cả hai tab.
