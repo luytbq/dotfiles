@@ -43,6 +43,8 @@ export async function activate(ctx) {
   const pending = new Map(); // id --> { type, timer }
   let seenFor = null; // the lastReply a seen was already sent for
   let draw = () => {};
+  // The view's prompt box, once the view is built: send-comments takes its text along.
+  let promptBox = null;
 
   // What the dock said about each request: toast it in this tab only, the one
   // that sent it, and stop waiting.
@@ -98,7 +100,11 @@ export async function activate(ctx) {
         return false;
       }
     }
-    return request('send-comments', 'send-comments');
+    const text = promptBox?.value.trim() ?? '';
+    const ok = await request('send-comments', 'send-comments', text ? { text } : undefined);
+    if (ok && promptBox && promptBox.value.trim() === text) promptBox.value = '';
+    draw();
+    return ok;
   }
 
   async function stop() {
@@ -151,6 +157,7 @@ export async function activate(ctx) {
         head.append(dot, summary, detail, reply);
 
         const prompt = el('textarea', 'mdv-textarea');
+        promptBox = prompt;
         prompt.placeholder = 'Prompt cho Claude';
         prompt.setAttribute('aria-label', 'Prompt cho Claude');
 
@@ -159,7 +166,8 @@ export async function activate(ctx) {
         const stopBtn = el('button', 'mdv-button mdv-button--danger', 'Dừng');
         const hint = el('span', 'mdv-muted hint', 'Ctrl+Enter để gửi · @file không được mở rộng');
         const comments = el('button', 'mdv-button');
-        actions.append(send, stopBtn, hint, el('span', 'spacer'), comments);
+        // Dừng sits alone at the far end, away from the buttons that send.
+        actions.append(send, comments, hint, el('span', 'spacer'), stopBtn);
         panel.append(head, prompt, actions);
         view.root.append(panel);
 
@@ -225,7 +233,9 @@ export async function activate(ctx) {
             comments.textContent = 'Đang soạn comment';
             comments.disabled = true;
           } else {
-            comments.textContent = waitingFor('send-comments') ? 'Đang gửi…' : dirty ? 'Lưu và gửi comment' : `Gửi ${count} comment`;
+            const label = dirty ? 'Lưu và gửi comment' : `Gửi ${count} comment`;
+            const withPrompt = prompt.value.trim() !== '' ? ' kèm prompt' : '';
+            comments.textContent = waitingFor('send-comments') ? 'Đang gửi…' : label + withPrompt;
             comments.disabled = isBusy();
           }
         };

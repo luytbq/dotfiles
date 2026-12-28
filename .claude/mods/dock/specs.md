@@ -171,9 +171,11 @@ Thư mục mdv-plugin của mod là một plugin của mdv. Nó thêm vào trang
 1. mdv chuyển yêu cầu từ trang cho mod bằng dòng stdout bắt đầu bằng "mdv-plugin: ". Mod chỉ đọc phần stdout, ghép mảnh theo dòng, bỏ dòng dài hơn 64 KiB, và xử lý yêu cầu qua cùng hàng đợi với nút gửi comment trong CLI. Yêu cầu từ lần chạy mdv cũ bị bỏ.
 2. Prompt và gửi comment bị từ chối khi vòng lặp chính đang chạy, khi phiên đang chờ người dùng trong CLI, hoặc khi mod đang xử lý yêu cầu khác. Agent nền không tính.
 3. Dừng gọi turn.abort với turnId của lượt đang chạy. Mod nạp lại giữa lượt thì không biết turnId: trang hiện Đang chạy nhưng không có nút Dừng.
-4. Gửi comment từ trang đi đúng đường của nút trong CLI (mục 8), và chỉ xoá comment khỏi file khi engine nhận prompt. Engine bỏ prompt thì comment còn nguyên.
+4. Gửi comment từ trang đi đúng đường của nút trong CLI (mục 8), và chỉ xoá comment khỏi file khi engine nhận prompt. Engine bỏ prompt thì comment còn nguyên. Ô prompt trên panel có chữ thì chữ đó (bỏ khoảng trắng đầu cuối, tối đa 32 KiB) đi kèm, nối vào cuối tin nhắn sau một dòng trống; nhãn nút thêm "kèm prompt", và ô prompt được xoá khi mdv nhận yêu cầu.
 5. File trạng thái nằm ở .orig/status.json, mod ghi lại mỗi 2 giây và ngay khi có thay đổi, ghi file tạm rồi đổi tên. updatedAt cũ hơn 10 giây thì trang báo mất kết nối với Claude Code.
 6. mdv từ chối plugin (dòng stderr "plugin claude: ..."): mod chạy lại mdv không có plugin và ghi lý do trên tab MDV. Reload mdv thử lại plugin.
+7. Số comment trên nút "Gửi N comment" cập nhật ngay khi comment được lưu, không chờ nhịp 2 giây. Nửa server của plugin theo dõi thư mục phiên (đệ quy, trừ .orig) và mỗi khi một file .md đổi thì in dòng files-changed, gộp các thay đổi trong 50ms. Mod nhận dòng đó thì đếm lại comment và ghi file trạng thái, ngoài hàng đợi yêu cầu để không phải chờ một prompt đang gửi; không thêm gì vào requests. Nửa server cũng theo dõi thư mục .orig để đọc file trạng thái ngay khi mod ghi, nhịp đọc 500ms vẫn giữ để kiểm tra nhịp sống.
+8. Trên panel, nút Gửi, nút gửi comment và dòng nhắc nằm ở nhóm bên trái, nút Dừng đứng riêng ở bên phải, cách xa các nút gửi.
 
 ## 9. Khi compaction xảy ra
 

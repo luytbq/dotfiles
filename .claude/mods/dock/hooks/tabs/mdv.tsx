@@ -350,8 +350,35 @@ function onPluginLine($: EngineInterface, json: string, gen: number) {
     return
   }
   if (msg.plugin !== 'claude' || typeof msg.type !== 'string' || typeof msg.data?.id !== 'string') return
+  if (msg.type === 'files-changed') {
+    if (gen === generation) void recount($)
+    return
+  }
   const request = { type: msg.type, id: msg.data.id, text: msg.data.text, path: msg.data.path }
-  queue = queue.then(() => (gen === generation ? handleRequest($, request) : undefined)).catch(() => undefined)
+  queue =queue.then(() => (gen === generation ? handleRequest($, request) : undefined)).catch(() => undefined)
+}
+
+// Outside the request queue: a prompt being submitted holds the queue until the
+// engine takes it, and the page's comment count must not wait behind it. Counts
+// asked for during a count fold into one more after it.
+let recounting: Promise<void> | null = null
+let isRecountAgain = false
+async function recount($: EngineInterface) {
+  if (recounting) {
+    isRecountAgain = true
+    return
+  }
+  recounting = (async () => {
+    do {
+      isRecountAgain = false
+      await refreshPending($)
+      await writeStatus($)
+    } while (isRecountAgain)
+  })()
+    .catch(() => undefined)
+    .finally(() => {
+      recounting = null
+    })
 }
 
 function busyReason(): string | null {
@@ -389,6 +416,9 @@ async function handleRequest($: EngineInterface, req: { type: string; id: string
         if (req.type === 'send-comments') {
           const built = await buildFeedback($)
           if (typeof built === 'string') return await answer('rejected', built)
+          // what the page's prompt box held when the comments were sent, last
+          const extra = typeof req.text === 'string' ? req.text.trim() : ''
+          if (extra) built.text = `${built.text}\n\n${extra}`
           const sent = await submitFeedback($, built)
           return await answer(sent.drop ? 'dropped' : 'accepted', sent.drop)
         }
