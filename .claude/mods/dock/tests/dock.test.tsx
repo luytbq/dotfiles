@@ -51,6 +51,16 @@ function world(on: On, rateLimits: SessionRateLimit[] = [], percent = 16, stored
     hasMdv,
     sent: [] as string[],
     spawned: [] as string[][],
+    // rdk runs beside mdv in every test; its spawns are kept apart so the mdv tests see only mdv
+    rdkSpawned: [] as string[][],
+    rdkEnvs: [] as Record<string, string>[],
+    rdkPieces: [] as Piece[],
+    rdkWake: null as (() => void) | null,
+    /** what the running rdk writes next */
+    feedRdk(text: string, stream: Piece['stream'] = 'stdout') {
+      now.rdkPieces.push({ stream, text })
+      now.rdkWake?.()
+    },
     envs: [] as Record<string, string>[],
     ran: [] as string[][],
     clock: undefined as unknown as MockClock,
@@ -77,6 +87,26 @@ function world(on: On, rateLimits: SessionRateLimit[] = [], percent = 16, stored
     return { value: { exitCode: now.hasMdv ? 0 : 1, stdout: now.hasMdv ? '/usr/bin/mdv\n  --title <t>\n' : '', stderr: '' } } as never
   })
   on('process.spawn', async function* (_: unknown, e: { argv: string[]; env?: Record<string, string> }, next: { signal: AbortSignal }) {
+    if (e.argv[0] === 'rdk') {
+      now.rdkSpawned.push([...e.argv])
+      now.rdkEnvs.push({ ...e.env })
+      if (now.refusePlugin && e.argv.includes('--require-plugin')) {
+        yield { stream: 'stderr', text: `plugin claude: ${now.refusePlugin}\n` }
+        return { value: { code: 2, signal: null } }
+      }
+      yield { stream: 'stdout', text: 'reviewdesk serving /tmp/x\n  http://127.0.0.1:4400/\n' }
+      let isAborted = false
+      next.signal.addEventListener('abort', () => {
+        isAborted = true
+        now.rdkWake?.()
+      })
+      while (!isAborted) {
+        while (now.rdkPieces.length > 0) yield now.rdkPieces.shift()!
+        await new Promise<void>(resolve => (now.rdkWake = resolve))
+        now.rdkWake = null
+      }
+      return { value: { code: null, signal: 'SIGTERM' } }
+    }
     now.spawned.push([...e.argv])
     now.envs.push({ ...e.env })
     if (now.refusePlugin && e.argv.includes('--plugin')) {
@@ -135,10 +165,10 @@ function world(on: On, rateLimits: SessionRateLimit[] = [], percent = 16, stored
     if (text === undefined) throw new Error('ENOENT')
     return { value: text } as never
   })
-  on('fs.list', () =>
+  on('fs.list', (_, e) =>
     ({
       value: Object.keys(files)
-        .filter(f => /^\/tmp\/mdv-chat\/[^/]+\/[^/.][^/]*$/.test(f))
+        .filter(f => f.startsWith(`${(e as { path: string }).path}/`) && /^[^/.][^/]*$/.test(f.slice((e as { path: string }).path.length + 1)))
         .map(f => ({ name: f.slice(f.lastIndexOf('/') + 1) })),
     }) as never)
   now.clock = mock.clock(on, { now: NOW })
@@ -218,7 +248,10 @@ test('pressing a tab switches the content, and the arrows cycle', async ($, on) 
   await ui.press({ key: 'dock-next' })
   expect(await ui.find({ key: 'dock-mdv-open' })).toBeDefined()
   await ui.press({ key: 'dock-next' })
+  expect(await ui.find({ key: 'dock-rdk-open' })).toBeDefined()
+  await ui.press({ key: 'dock-next' })
   expect(await ui.find({ type: 'Text', text: 'Context' })).toBeDefined()
+  await ui.press({ key: 'dock-prev' })
   await ui.press({ key: 'dock-prev' })
   await ui.press({ key: 'dock-prev' })
   expect(await ui.find({ type: 'Text', text: 'Lines' })).toBeDefined()
@@ -817,5 +850,88 @@ test('MDV runs mdv again without the plugin when mdv refuses it, and says why', 
   await ui.press({ key: 'dock-tab-mdv' })
   expect(await ui.find({ type: 'Text', text: /mdv từ chối plugin: \/home\/x is writable by other users/ })).toBeDefined()
   expect(await ui.find({ key: 'dock-mdv-open' })).toBeDefined()
+  await ui.unmount()
+})
+
+const RDK_STATUS = '/tmp/rdk-chat/abcdef12/.orig/status.json'
+const rdkLine = (type: string, data: Record<string, unknown>) => `reviewdesk-plugin: ${JSON.stringify({ plugin: 'claude', type, data })}\n`
+const rdkResultOf = (files: Record<string, string>, id: string) =>
+  (JSON.parse(files[RDK_STATUS] ?? 'null') as { requests: { id: string; result: string }[] }).requests.find(r => r.id === id)
+
+test('RDK runs rdk on its own session folder with its token, and requires the Claude plugin rdk ships', async ($, on) => {
+  const w = world(on)
+  w.hasPlugins = true
+  await $.session.start(START)
+  await w.clock.advance(10)
+  const argv = w.rdkSpawned[0]!
+  expect(argv.slice(0, 3)).toEqual(['rdk', '/tmp/rdk-chat/abcdef12', '--no-open'])
+  expect(argv).not.toContain('--plugin')
+  expect(argv[argv.indexOf('--require-plugin') + 1]).toBe('claude')
+  expect(argv[argv.indexOf('--plugin-opt') + 1]).toBe(`claude.status=${RDK_STATUS}`)
+  expect(w.rdkEnvs[0]!.REVIEWDESK_TOKEN).toMatch(/^[0-9a-f]{48}$/)
+  expect(w.rdkEnvs[0]!.REVIEWDESK_TOKEN).not.toBe(w.envs[0]!.MDV_TOKEN)
+  // mdv keeps the plugin the mod ships
+  expect(w.spawned[0]![w.spawned[0]!.indexOf('--plugin') + 1]).toMatch(/\/mdv-plugin$/)
+})
+
+test('RDK saves each reply in its own folder and sends its comments, apart from MDV', async ($, on) => {
+  const files: Record<string, string> = {}
+  const { sent, clock } = world(on, [], 16, undefined, true, files)
+  await $.session.start(START)
+  await $.turn.complete({ answer: 'Phương án A dùng tool X', reason: 'answer' } as never)
+  const reply = Object.keys(files).find(f => /^\/tmp\/rdk-chat\/abcdef12\/001-\d{4}\.md$/.test(f))!
+  expect(reply).toBeDefined()
+  expect(Object.keys(files).some(f => /^\/tmp\/mdv-chat\/abcdef12\/001-\d{4}\.md$/.test(f))).toBe(true)
+  files[reply] = files[reply]!.replace('tool X\n', 'tool X\n<!-- [markdown-explorer-comment] on "tool X": đổi sang tool Y -->\n')
+  await clock.advance(2500)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'dock-tab-rdk' })
+  expect(await ui.find({ type: 'Text', text: ' 1 cmt ' })).toBeDefined()
+  expect(await ui.find({ key: 'dock-mdv-send' })).toBeUndefined()
+  await ui.press({ key: 'dock-rdk-send' })
+  await clock.advance(10)
+  expect(sent.at(-1)).toContain('1. "tool X" --> đổi sang tool Y')
+  expect(files[reply]).not.toContain('<!-- [markdown-explorer-comment]')
+  await ui.unmount()
+})
+
+test('RDK takes the web page requests rdk prints, and ignores the ones mdv prints', async ($, on) => {
+  const files: Record<string, string> = {}
+  const w = world(on, [], 16, undefined, true, files)
+  w.hasPlugins = true
+  await $.session.start(START)
+  await $.session.state({ status: 'idle' })
+  w.feedRdk(rdkLine('prompt', { id: 'r1', text: 'xin chào' }))
+  w.feedRdk(`mdv-plugin: ${JSON.stringify({ plugin: 'claude', type: 'prompt', data: { id: 'r2', text: 'lạc' } })}\n`)
+  await w.clock.advance(10)
+  expect(w.sent).toEqual(['xin chào'])
+  expect(rdkResultOf(files, 'r1')?.result).toBe('accepted')
+  expect(rdkResultOf(files, 'r2')).toBeUndefined()
+})
+
+test('the RDK tab turns red and links the install when rdk is not on PATH', async ($, on) => {
+  world(on, [], 16, undefined, false)
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'dock-tab-rdk' })
+  expect(await ui.find({ type: 'Text', text: 'rdk is not on PATH' })).toBeDefined()
+  expect(await ui.find({ type: 'Link', props: { href: 'https://github.com/luytbq/reviewdesk' } })).toBeDefined()
+  expect(await ui.find({ key: 'dock-rdk-open' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('RDK runs rdk again without the Claude plugin when it is not enabled, and shows the command that enables it', async ($, on) => {
+  const w = world(on)
+  w.hasPlugins = true
+  w.refusePlugin = 'not enabled; run rdk plugin enable claude'
+  await $.session.start(START)
+  await w.clock.advance(10)
+  expect(w.rdkSpawned).toHaveLength(2)
+  expect(w.rdkSpawned[1]).not.toContain('--require-plugin')
+  expect(w.rdkSpawned[1]).not.toContain('--plugin-opt')
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'dock-tab-rdk' })
+  expect(await ui.find({ type: 'Text', text: /rdk plugin enable claude/ })).toBeDefined()
+  expect(await ui.find({ key: 'dock-rdk-open' })).toBeDefined()
   await ui.unmount()
 })
