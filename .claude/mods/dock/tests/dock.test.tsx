@@ -920,6 +920,35 @@ test('RDK builds the prompt from the batch the plugin wrote, ids and quotes mark
   expect(files['/tmp/rdk-chat/abcdef12/.orig/batch-s1.json']).toBeUndefined()
 })
 
+test('RDK sends comments into a running turn without waiting for it, and still refuses a prompt then', async ($, on) => {
+  const files: Record<string, string> = {}
+  const w = world(on, [], 16, undefined, true, files)
+  w.hasPlugins = true
+  await $.session.start(START)
+  await $.session.state({ status: 'idle' })
+  await $.turn.start({ text: 'việc', turnId: 't1' })
+  files['/tmp/rdk-chat/abcdef12/.orig/batch-s1.json'] = JSON.stringify({
+    comments: [{ id: 'c_0001', path: 'notes.md', location: 'line 1', quote: 'bước 2', text: 'vì sao?', replies: [] }],
+  })
+  w.feedRdk(rdkLine('send-comments', { id: 's1' }))
+  w.feedRdk(rdkLine('prompt', { id: 'p1', text: 'chen ngang' }))
+  await w.clock.advance(10)
+  expect(rdkResultOf(files, 's1')?.result).toBe('accepted')
+  expect(w.sent.at(-1)).toContain('[c_0001] "bước 2" -->')
+  expect(rdkResultOf(files, 'p1')).toMatchObject({ result: 'rejected', reason: 'Claude đang chạy một lượt' })
+  expect(w.sent).not.toContain('chen ngang')
+
+  await $.turn.complete({ answer: 'xong', reason: 'answer' } as never)
+  await $.session.state({ status: 'idle' })
+  files['/tmp/rdk-chat/abcdef12/.orig/batch-s2.json'] = JSON.stringify({
+    comments: [{ id: 'c_0002', path: 'notes.md', location: 'line 3', quote: 'bước 3', text: 'thiếu', replies: [] }],
+  })
+  w.feedRdk(rdkLine('send-comments', { id: 's2' }))
+  await w.clock.advance(10)
+  expect(rdkResultOf(files, 's2')?.result).toBe('accepted')
+  expect(w.sent.at(-1)).toContain('[c_0002] "bước 3" -->')
+})
+
 test('RDK counts the comments the plugin says are due beside the edits it finds', async ($, on) => {
   const files: Record<string, string> = {}
   const w = world(on, [], 16, undefined, true, files)

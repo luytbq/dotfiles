@@ -412,9 +412,12 @@ async function callPlugin($: EngineInterface, call: Omit<Call, 'id'>): Promise<C
   return reply
 }
 
-function busyReason(): string | null {
+// Comments may join a running turn: they are about what Claude already wrote,
+// and waiting for the turn to end would hold the reader's review back. A typed
+// prompt may not, since it could start work that collides with the turn's.
+function busyReason(type: string): string | null {
   if (live.isWaiting) return 'Claude đang chờ bạn trong CLI'
-  if (live.isRunning) return 'Claude đang chạy một lượt'
+  if (live.isRunning && type !== 'send-comments') return 'Claude đang chạy một lượt'
   if (live.isProcessing) return 'Đang gửi một yêu cầu khác'
   return null
 }
@@ -439,7 +442,7 @@ async function handleRequest($: EngineInterface, req: { type: string; id: string
       return answer('accepted')
     case 'prompt':
     case 'send-comments': {
-      const busy = busyReason()
+      const busy = busyReason(req.type)
       if (busy) return answer('rejected', busy)
       live.isProcessing = true
       await writeStatus($)
@@ -896,7 +899,9 @@ async function buildFeedback($: EngineInterface, batchId?: string): Promise<Buil
 // its original: the newer edit goes out with the next send. The comments are
 // the plugin's: it marks them sent when it reads this request's result.
 async function submitFeedback($: EngineInterface, built: Built): Promise<{ drop?: string }> {
-  const result = await $.prompt.submit({ text: built.text, asUser: true })
+  // wait: false enters the running turn after its tool calls under way; with
+  // no turn running it starts one as a plain submit does.
+  const result = await $.prompt.submit({ text: built.text, asUser: true, ...(live.isRunning ? { wait: false } : {}) })
   if (result.drop !== undefined) return { drop: result.drop }
   const root = await sessionDir($)
   const tracked = await readManifest($)
