@@ -27,7 +27,7 @@ export type ToolsStats = { byTool: Record<string, number>; failedThisTurn: numbe
 
 /** synced: the copy follows its source; diverged: the source changed under unsent comments; missing: the source is gone */
 export type FileStatus = 'synced' | 'diverged' | 'missing'
-/** a markdown file under review in mdv or rdk beside the replies: its copy's name in files/ and its source */
+/** a markdown file under review in rdk beside the replies: its copy's name in files/ and its source */
 export type ReviewFile = { name: string; source: string; status: FileStatus }
 
 declare module 'claude-code' {
@@ -41,14 +41,6 @@ declare module 'claude-code' {
       toolsMode: ToolsMode
       toolsErrors: boolean
       toolsStats: ToolsStats
-      mdvPending: number
-      mdvUrl: string | null
-      mdvError: string | null
-      mdvTitle: string | null
-      mdvTitleOk: boolean
-      mdvFiles: ReviewFile[]
-      mdvToken: string | null
-      mdvPluginError: string | null
       rdkPending: number
       rdkUrl: string | null
       rdkError: string | null

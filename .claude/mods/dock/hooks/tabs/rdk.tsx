@@ -5,14 +5,14 @@ import type { FileStatus, ReviewFile } from '../../types'
 import type { TabInfo, TabRequest } from '../tab'
 import { AMBER, MUTED, RED } from '../widgets'
 
-// The MDV tab's review loop, served by rdk (reviewdesk) instead of mdv: each
-// reply saved as a file, other markdown copied in beside it. The comments are
+// The review loop served by rdk (reviewdesk): each reply saved as a file,
+// other markdown copied in beside it. The comments are
 // reviewdesk's: it keeps them in .reviewdesk/comments.md, and its Claude plugin
 // picks the ones to send, hands them over in a batch file beside the status
 // file, and records how Claude handled each through the reviewdesk_resolve_comment
 // tool, which reaches it through the status file's calls. The dock still finds
 // what the user edited in the browser by comparing each copy with its original.
-// Both servers skip dot folders, so the originals stay out of their explorer.
+// rdk skips dot folders, so the originals stay out of its explorer.
 const ORIG = '.orig'
 const REPLY = /^(\d{3,})-(\d{4})\.md$/
 const cmd = 'rdk'

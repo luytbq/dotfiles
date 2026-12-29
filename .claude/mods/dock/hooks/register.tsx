@@ -3,7 +3,6 @@ import type { EngineInterface, PromptComposeSection, Register } from 'claude-cod
 
 import type { TabInfo, TabReplyOf, TabRequest } from './tab'
 import { LIMIT, limitTab } from './tabs/limit'
-import { MDV, mdvAddFile, mdvTab, renameTitle as mdvRenameTitle } from './tabs/mdv'
 import { RDK, rdkAddFile, rdkRenameTitle, rdkResolveComment, rdkTab } from './tabs/rdk'
 import { TOOLS, drawPlan, planGroup, planResult, planUse, toolsTab } from './tabs/tools'
 import { USAGE, usageTab } from './tabs/usage'
@@ -11,7 +10,7 @@ import { Rule, TabBar } from './widgets'
 
 // A new tab is a module under ./tabs: its TabInfo goes in TABS (the order drawn)
 // and its handler in a case of dispatch.
-const TABS: TabInfo[] = [USAGE, TOOLS, LIMIT, MDV, RDK]
+const TABS: TabInfo[] = [USAGE, TOOLS, LIMIT, RDK]
 
 async function dispatch($: EngineInterface, id: string, req: TabRequest): Promise<unknown> {
   switch (id) {
@@ -21,8 +20,6 @@ async function dispatch($: EngineInterface, id: string, req: TabRequest): Promis
       return toolsTab($, req)
     case LIMIT.id:
       return limitTab($, req)
-    case MDV.id:
-      return mdvTab($, req)
     case RDK.id:
       return rdkTab($, req)
     default:
@@ -120,14 +117,8 @@ export const register: Register = on => {
 
   on('command.run', { command: 'rename' }, async ($, e, next) => {
     const result = await next(e)
-    await mdvRenameTitle($, e.args).catch(() => undefined)
     await rdkRenameTitle($, e.args).catch(() => undefined)
     return result
-  })
-
-  on('tool.run', { tool: 'mcp__dock__mdv_add_file' }, async ($, e) => {
-    const text = await mdvAddFile($, String((e as { path?: unknown }).path ?? '')).catch((err: unknown) => `mdv_add_file failed: ${String(err)}`)
-    return { result: text, content: [{ type: 'text', text }] }
   })
 
   on('tool.run', { tool: 'mcp__dock__reviewdesk_resolve_comment' }, async ($, e) => {
