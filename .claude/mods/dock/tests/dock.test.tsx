@@ -856,3 +856,55 @@ test('RDK runs rdk again without the Claude plugin when it is not enabled, and s
   expect(await ui.find({ key: 'dock-rdk-open' })).toBeDefined()
   await ui.unmount()
 })
+
+test('rdk_show_diff hands the plugin the repo and the patch file, never the diff, and its answer says how to show it again', async ($, on) => {
+  const files: Record<string, string> = {}
+  const w = world(on, [], 16, undefined, true, files)
+  w.hasPlugins = true
+  await $.session.start(START)
+  await w.clock.advance(10)
+  const run = (input: Record<string, unknown>) => $.tool.call({ tool: 'mcp__dock__rdk_show_diff', ...input } as never) as Promise<{ result: string }>
+
+  expect((await run({ repo: 'svc', patch: '/tmp/p.patch', baseline: 'head', label: 'x' })).result).toContain('absolute paths')
+  expect((await run({ repo: '/r/svc', patch: '/tmp/p.patch', baseline: 'Base Prod', label: 'x' })).result).toContain('baseline must be')
+
+  const shown = run({ repo: '/r/svc', patch: '/tmp/rdk/svc-prod.patch', baseline: 'base:prod', label: 'Since prod', note: 'refund limits' })
+  await w.clock.advance(10)
+  const call = (JSON.parse(files[STATUS_FILE]!) as { calls: Record<string, string>[] }).calls.at(-1)!
+  expect(call).toMatchObject({ type: 'show-diff', repo: '/r/svc', patch: '/tmp/rdk/svc-prod.patch', baseline: 'base:prod', label: 'Since prod', note: 'refund limits' })
+  w.feed(line('reply', { id: call.id, ok: true, result: { root: 'svc', pushed: ['svc/a.go', 'svc/b.go'], skipped: ['logo.png: no hunk'] } }))
+  await w.clock.advance(10)
+  const answer = (await shown).result
+  expect(answer).toContain('Shown 2 file(s) of /r/svc as "Since prod"')
+  expect(answer).toContain('?path=svc%2Fa.go')
+  expect(answer).toContain('Skipped: logo.png: no hunk')
+  expect(answer).toContain('run the same git diff into /tmp/rdk/svc-prod.patch and call rdk_show_diff again')
+
+  const cleared = $.tool.call({ tool: 'mcp__dock__rdk_clear_diff', repo: '/r/svc' } as never) as Promise<{ result: string }>
+  await w.clock.advance(10)
+  const clear = (JSON.parse(files[STATUS_FILE]!) as { calls: Record<string, string>[] }).calls.at(-1)!
+  expect(clear).toMatchObject({ type: 'clear-diff', repo: '/r/svc' })
+  expect(clear.baseline).toBeUndefined()
+  w.feed(line('reply', { id: clear.id, ok: true, result: { cleared: ['svc/a.go', 'svc/b.go'] } }))
+  await w.clock.advance(10)
+  expect((await cleared).result).toBe('Cleared 2 file diff(s).')
+})
+
+test('RDK names a comment on a reviewed repo by the file\'s own path and location, and one on removed lines as such', async ($, on) => {
+  const files: Record<string, string> = {}
+  const w = world(on, [], 16, undefined, true, files)
+  w.hasPlugins = true
+  await $.session.start(START)
+  await $.session.state({ status: 'idle' })
+  files['/tmp/rdk-chat/abcdef12/.orig/batch-s2.json'] = JSON.stringify({
+    comments: [
+      { id: 'c_0001', path: 'svc/a.go', file: '/r/svc/a.go', location: 'refund() line 12', quote: 'return nil', text: 'trả lỗi', replies: [] },
+      { id: 'c_0002', path: 'svc/a.go', file: '/r/svc/a.go', location: 'refund() line 20', removed: true, quote: 'if amount <= 0 {', text: 'sao bỏ?', replies: [] },
+    ],
+  })
+  w.feed(line('send-comments', { id: 's2' }))
+  await w.clock.advance(10)
+  expect(w.sent.at(-1)).toContain(
+    'Về file /r/svc/a.go:\n[c_0001] refund() line 12: "return nil" -->\n   trả lỗi\n[c_0002] trên các dòng đã xóa ngay trước refund() line 20: "if amount <= 0 {" -->\n   sao bỏ?',
+  )
+})

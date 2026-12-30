@@ -135,7 +135,8 @@ Tin nhắn được gửi dưới danh nghĩa người dùng, gồm:
    1. File câu trả lời: Về câu trả lời mở đầu "<50 ký tự đầu của câu trả lời>":. Nhóm không có tiêu đề khi toàn bộ tin nhắn chỉ có comment trên câu trả lời gần nhất, và câu trả lời đó chưa bị nén.
    2. File câu trả lời đã bị compaction nén: thêm dòng "Câu trả lời này đã bị nén khỏi context, đọc <đường dẫn file>" (mục 9).
    3. File theo dõi: Về file <đường dẫn file nguồn>:.
-3. Mỗi comment một dòng [id] "quote" -->, nội dung thụt lề bên dưới, rồi lịch sử trả lời trong ngoặc. Nhận xét chung ghi [id] Nhận xét chung: thay cho quote.
+   4. File của repo Claude đưa lên bằng rdk_show_diff: Về file <đường dẫn thật trong repo>:, lấy từ trường file của batch.
+3. Mỗi comment một dòng [id] "quote" -->, nội dung thụt lề bên dưới, rồi lịch sử trả lời trong ngoặc. Nhận xét chung ghi [id] Nhận xét chung: thay cho quote. Comment trên file của repo có thêm location trước quote: [id] <location>: "quote" -->. Comment trên hàng đỏ (dòng bị xóa) ghi [id] trên các dòng đã xóa ngay trước <location>: "quote" -->.
 4. Sau các nhóm comment, mỗi file có sửa thẳng một nhóm, gồm tiêu đề như trên và khối "Tôi sửa trực tiếp:" với các dòng - và +. File nguồn đã mất thì thêm dòng "File gốc không còn ở đường dẫn này."
 
 Đường dẫn file, câu mở đầu và quote đều nằm trên một dòng. Ký tự điều khiển và ký tự xuống dòng trong đó được thay bằng dấu cách, để chúng không mở được một dòng riêng trong tin nhắn. Thêm file có đường dẫn chứa các ký tự này thì bị từ chối ngay.
@@ -162,6 +163,12 @@ Về file /home/luytbq/projects/onepay/tasks/2026/T1/T1-plan.md:
 ### Claude ghi lại cách xử lý
 
 Tool reviewdesk_resolve_comment(id, outcome, note) ghi lại cách xử lý một comment: fixed, answered hoặc declined. Tab ghi một lệnh resolve vào calls rồi chờ dòng reply mang đúng id, tối đa 10 giây. Plugin chỉ nhận comment đã gửi cho Claude, và trả lời ok hoặc lý do từ chối. Tool trả lại kết quả đó cho Claude.
+
+### Claude đưa diff code lên review
+
+Tool rdk_show_diff(repo, patch, baseline, label, note): Claude tự chạy git diff, ghi patch của một repo ra file, rồi gọi tool với đường dẫn tuyệt đối của repo và file patch, không bao giờ dán diff vào lời gọi. Tab kiểm tra hai đường dẫn tuyệt đối và baseline viết thường, ghi lệnh show-diff vào calls, chờ reply tối đa 60 giây. Plugin thêm repo làm thư mục gốc của rdk, tách patch theo file, đẩy diff từng file, chép patch vào .orig/diffs/ để khôi phục khi rdk khởi động lại, rồi trả về file đã hiện và file bỏ qua. Tool trả cho Claude số file đã hiện, URL mở file đầu tiên, file bỏ qua, và câu nhắc chạy lại đúng lệnh diff vào cùng file patch sau khi sửa. Gọi lại với cùng repo và baseline thì thay toàn bộ lần trước.
+
+Tool rdk_clear_diff(repo?, baseline?) ghi lệnh clear-diff: plugin xóa diff, bản chép và thư mục gốc không còn diff nào. Không truyền gì thì xóa hết. Quy trình phía Claude nằm trong skill rdk-code-review.
 
 ## 8a. Plugin Claude trên trang rdk
 

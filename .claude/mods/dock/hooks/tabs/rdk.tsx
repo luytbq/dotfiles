@@ -93,9 +93,19 @@ const live = {
 type RequestResult = { id: string; type: string; result: 'accepted' | 'rejected' | 'dropped'; reason?: string }
 let requests: RequestResult[] = []
 // What the dock asks the plugin, kept in the status file until it rolls off.
-type Call = { id: string; type: 'send' | 'resolve'; comment?: string; outcome?: string; note?: string }
+type Call = {
+  id: string
+  type: 'send' | 'resolve' | 'show-diff' | 'clear-diff'
+  comment?: string
+  outcome?: string
+  note?: string
+  repo?: string
+  patch?: string
+  baseline?: string
+  label?: string
+}
 let calls: Call[] = []
-type CallReply = { ok?: boolean; error?: string }
+type CallReply = { ok?: boolean; error?: string; result?: unknown }
 const waiting = new Map<string, (reply: CallReply) => void>()
 // Comments the plugin says are due, and files with edits the dock found itself.
 let pluginPending = 0
@@ -210,6 +220,35 @@ async function start($: EngineInterface) {
       type: 'object',
       properties: { path: { type: 'string', description: 'Path of the .md file' } },
       required: ['path'],
+      additionalProperties: false,
+    },
+  })
+  await $.tool.register({
+    name: 'rdk_show_diff',
+    description:
+      "Show a code diff to the user in rdk (reviewdesk), marked inside each whole file, for review and comments. Run git diff yourself and write the patch of one repo to a file: never paste a diff into this call. Then pass the repo's absolute path and the patch file's. baseline is an id you choose (base:prod, head), label what the user picks it by (\"Since prod\"), note what to look at. A second call with the same repo and baseline replaces the first. After editing a file under review, run the same diff again and call this again. The workflow is in the rdk-code-review skill.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo: { type: 'string', description: 'Absolute path of the git repo the patch is from' },
+        patch: { type: 'string', description: 'Absolute path of the patch file, as git diff wrote it, paths relative to the repo' },
+        baseline: { type: 'string', description: 'Id of what the diff is against, lowercase: base:prod, head, base:main' },
+        label: { type: 'string', description: 'What the user picks this baseline by, e.g. Since prod' },
+        note: { type: 'string', description: 'One or two sentences: what changed and what to look at' },
+      },
+      required: ['repo', 'patch', 'baseline', 'label'],
+      additionalProperties: false,
+    },
+  })
+  await $.tool.register({
+    name: 'rdk_clear_diff',
+    description: 'Remove diffs you showed with rdk_show_diff: one repo, one baseline, or every one when neither is given. Only when the user asks.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo: { type: 'string', description: 'Absolute path of the repo; leave out for every repo' },
+        baseline: { type: 'string', description: 'The baseline id; leave out for every baseline' },
+      },
       additionalProperties: false,
     },
   })
@@ -390,7 +429,7 @@ function onPluginLine($: EngineInterface, json: string, gen: number) {
     return
   }
   if (msg.type === 'reply') {
-    waiting.get(data.id as string)?.({ ok: data.ok === true, error: typeof data.error === 'string' ? data.error.slice(0, 300) : undefined })
+    waiting.get(data.id as string)?.({ ok: data.ok === true, error: typeof data.error === 'string' ? data.error.slice(0, 300) : undefined, result: data.result })
     return
   }
   const request = { type: msg.type, id: data.id as string, text: data.text, path: data.path }
@@ -398,12 +437,12 @@ function onPluginLine($: EngineInterface, json: string, gen: number) {
 }
 
 /** One call to the plugin through the status file, answered by its reply line. */
-async function callPlugin($: EngineInterface, call: Omit<Call, 'id'>): Promise<CallReply> {
+async function callPlugin($: EngineInterface, call: Omit<Call, 'id'>, timeoutMs = CALL_TIMEOUT_MS): Promise<CallReply> {
   if (!isPluginOk || isPluginRefused || !(await read($, urlAtom))) return { ok: false, error: `${cmd} chưa chạy với plugin Claude` }
   const id = `k${(await $.clock.now()).toString(36)}${Math.random().toString(36).slice(2, 8)}`
   const answered = new Promise<CallReply>(resolve => {
     waiting.set(id, resolve)
-    $.clock.after(CALL_TIMEOUT_MS, () => resolve({ ok: false, error: `${cmd} không trả lời` }))
+    $.clock.after(timeoutMs, () => resolve({ ok: false, error: `${cmd} không trả lời` }))
   })
   calls = [...calls, { id, ...call }].slice(-REQUESTS_KEPT)
   await writeStatus($)
@@ -778,7 +817,10 @@ type Feedback = {
 type BatchComment = {
   id: string
   path: string
+  // the file's own path, for a file of a repo Claude put up for review
+  file?: string
   location: string
+  removed?: boolean
   quote: string
   text: string
   replies: { author: string; time: string; text: string }[]
@@ -861,6 +903,8 @@ async function buildFeedback($: EngineInterface, batchId?: string): Promise<Buil
       const gone = compacted.has(path) ? `\nCâu trả lời này đã bị nén khỏi context, đọc ${root}/${path}` : ''
       return `Về câu trả lời mở đầu "${opening}":${gone}`
     }
+    const own = comments.find(c => c.path === path && typeof c.file === 'string')?.file
+    if (own) return `Về file ${oneLine(own)}:`
     const copy = path.startsWith(`${FILES}/`) ? tracked.find(t => t.name === path.slice(FILES.length + 1)) : undefined
     return `Về file ${oneLine(copy?.source ?? `${root}/${path}`)}:`
   }
@@ -880,7 +924,9 @@ async function buildFeedback($: EngineInterface, batchId?: string): Promise<Buil
     for (const c of list) {
       // a remark on the footer is about the whole reply, with no passage to quote
       const isGeneral = c.quote !== '' && GENERAL.includes(c.quote)
-      lines.push(isGeneral ? `[${c.id}] Nhận xét chung:` : `[${c.id}] ${quoted(c.quote)} -->`)
+      // code: the type's location says where; on removed lines, the quote is no longer in the file
+      const where = typeof c.file === 'string' ? (c.removed ? `trên các dòng đã xóa ngay trước ${oneLine(c.location)}: ` : `${oneLine(c.location)}: `) : ''
+      lines.push(isGeneral ? `[${c.id}] Nhận xét chung:` : `[${c.id}] ${where}${quoted(c.quote)} -->`)
       lines.push(indented(c.text))
       for (const r of c.replies ?? []) lines.push(`   (${oneLine(r.author)} ${oneLine(r.time)}: ${oneLine(r.text)})`)
     }
@@ -1052,6 +1098,40 @@ export async function rdkResolveComment($: EngineInterface, input: { id?: unknow
   const note = typeof input.note === 'string' ? input.note : ''
   const reply = await callPlugin($, { type: 'resolve', comment: id, outcome, note })
   return reply.ok ? `Recorded ${id} as ${outcome}.` : `Not recorded: ${reply.error ?? 'unknown error'}`
+}
+
+const SHOW_TIMEOUT_MS = 60_000
+const BASELINE = /^[a-z0-9][a-z0-9:._-]{0,63}$/
+
+/** mcp__dock__rdk_show_diff: Claude ran git diff into a patch file; the plugin shows it. */
+export async function rdkShowDiff($: EngineInterface, input: { repo?: unknown; patch?: unknown; baseline?: unknown; label?: unknown; note?: unknown }): Promise<string> {
+  const repo = typeof input.repo === 'string' ? input.repo.trim() : ''
+  const patch = typeof input.patch === 'string' ? input.patch.trim() : ''
+  const baseline = typeof input.baseline === 'string' ? input.baseline.trim() : ''
+  if (!repo.startsWith('/') || !patch.startsWith('/')) return 'repo and patch must be absolute paths'
+  if (CONTROL.test(repo) || CONTROL.test(patch)) return 'A path with a control character or line break is refused'
+  if (!BASELINE.test(baseline)) return 'baseline must be lowercase letters, digits and : . _ -, such as base:prod or head'
+  const label = typeof input.label === 'string' && input.label.trim() !== '' ? input.label.trim() : baseline
+  const note = typeof input.note === 'string' ? input.note.trim() : ''
+  const reply = await callPlugin($, { type: 'show-diff', repo, patch, baseline, label, note }, SHOW_TIMEOUT_MS)
+  if (!reply.ok) return `Not shown: ${reply.error ?? 'unknown error'}`
+  const { pushed = [], skipped = [] } = (reply.result ?? {}) as { pushed?: string[]; skipped?: string[] }
+  const url = pushed.length > 0 ? await pageUrl($, pushed[0]) : null
+  return [
+    pushed.length > 0 ? `Shown ${pushed.length} file(s) of ${repo} as "${label}"${url ? `: ${url}` : ''}` : `Nothing shown: the patch holds no file diff rdk can show.`,
+    ...(skipped.length > 0 ? [`Skipped: ${skipped.join('; ')}`] : []),
+    `After you edit a file under review, run the same git diff into ${patch} and call rdk_show_diff again with the same repo and baseline.`,
+  ].join('\n')
+}
+
+/** mcp__dock__rdk_clear_diff: drop what rdk_show_diff showed, for one repo, one baseline, or all. */
+export async function rdkClearDiff($: EngineInterface, input: { repo?: unknown; baseline?: unknown }): Promise<string> {
+  const repo = typeof input.repo === 'string' ? input.repo.trim() : ''
+  const baseline = typeof input.baseline === 'string' ? input.baseline.trim() : ''
+  const reply = await callPlugin($, { type: 'clear-diff', ...(repo && { repo }), ...(baseline && { baseline }) })
+  if (!reply.ok) return `Not cleared: ${reply.error ?? 'unknown error'}`
+  const { cleared = [] } = (reply.result ?? {}) as { cleared?: string[] }
+  return cleared.length > 0 ? `Cleared ${cleared.length} file diff(s).` : 'No diff matched.'
 }
 
 /** mcp__dock__rdk_add_file: the dock's tool.run hook for it lands here. */

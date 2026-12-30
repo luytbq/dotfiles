@@ -3,7 +3,7 @@ import type { EngineInterface, PromptComposeSection, Register } from 'claude-cod
 
 import type { TabInfo, TabReplyOf, TabRequest } from './tab'
 import { LIMIT, limitTab } from './tabs/limit'
-import { RDK, rdkAddFile, rdkRenameTitle, rdkResolveComment, rdkTab } from './tabs/rdk'
+import { RDK, rdkAddFile, rdkClearDiff, rdkRenameTitle, rdkResolveComment, rdkShowDiff, rdkTab } from './tabs/rdk'
 import { TOOLS, drawPlan, planGroup, planResult, planUse, toolsTab } from './tabs/tools'
 import { USAGE, usageTab } from './tabs/usage'
 import { Rule, TabBar } from './widgets'
@@ -130,6 +130,16 @@ export const register: Register = on => {
 
   on('tool.run', { tool: 'mcp__dock__rdk_add_file' }, async ($, e) => {
     const text = await rdkAddFile($, String((e as { path?: unknown }).path ?? '')).catch((err: unknown) => `rdk_add_file failed: ${String(err)}`)
+    return { result: text, content: [{ type: 'text', text }] }
+  })
+
+  on('tool.run', { tool: 'mcp__dock__rdk_show_diff' }, async ($, e) => {
+    const text = await rdkShowDiff($, e as Parameters<typeof rdkShowDiff>[1]).catch((err: unknown) => `rdk_show_diff failed: ${String(err)}`)
+    return { result: text, content: [{ type: 'text', text }] }
+  })
+
+  on('tool.run', { tool: 'mcp__dock__rdk_clear_diff' }, async ($, e) => {
+    const text = await rdkClearDiff($, e as Parameters<typeof rdkClearDiff>[1]).catch((err: unknown) => `rdk_clear_diff failed: ${String(err)}`)
     return { result: text, content: [{ type: 'text', text }] }
   })
 
