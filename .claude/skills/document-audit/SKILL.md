@@ -16,15 +16,35 @@ Checklist từng đoạn: [references/checklist.md](references/checklist.md). V�
 3. Đọc tuyến tính từ đầu tới cuối, từng mục, từng đoạn, theo đúng thứ tự người đọc gặp. Không nhảy tới mục mình nhớ là vừa sửa. Grep chỉ để thu hẹp vùng cần đọc, không thay cho việc đọc.
 4. Mỗi đoạn soi theo checklist. Mệnh đề nào chưa chắc thì xác minh ngay bằng nguồn thật: đọc code, chạy SELECT trên DB dev, xem log, đọc tài liệu đối tác. Không giữ một câu vì nó nghe hợp lý.
 5. Đối chiếu chéo: lập danh sách các luật, con số, tên gọi then chốt; tìm mọi chỗ nhắc tới từng thứ; mọi chỗ phải nói cùng một điều.
-6. Chỗ còn phân vân giữa hai hướng hợp lý (giữ trong tài liệu hay chuyển sang file khác, hai cách diễn đạt ngang nhau) thì dùng skill ask-jev-skill làm trọng tài. Kết quả act thì theo; uncertain thì đưa thành việc cần user quyết, kèm khuyến nghị.
-7. Trả kết quả theo mục Đầu ra rồi dừng. Không sửa trước khi user duyệt.
-8. User duyệt thì sửa đúng các dòng đã duyệt, không viết lại phần không nằm trong bảng. Cùng một lỗi có ở file khác (bản gửi PO, file sinh ra từ nguồn md) thì sửa cả ở đó và sinh lại file. Ghi mốc nếu task có lịch sử hoạt động.
+6. Cho một người đọc không có ngữ cảnh đọc thử, theo mục Đọc thử. Bắt buộc, kể cả khi tài liệu vừa do chính phiên này viết. Mỗi điểm nó nêu mà người đọc thật cũng vấp thì thành một dòng trong bảng đề xuất.
+7. Chỗ còn phân vân giữa hai hướng hợp lý (giữ trong tài liệu hay chuyển sang file khác, hai cách diễn đạt ngang nhau) thì dùng skill ask-jev-skill làm trọng tài. Kết quả act thì theo; uncertain thì đưa thành việc cần user quyết, kèm khuyến nghị.
+8. Trả kết quả theo mục Đầu ra rồi dừng. Không sửa trước khi user duyệt.
+9. User duyệt thì sửa đúng các dòng đã duyệt, không viết lại phần không nằm trong bảng. Cùng một lỗi có ở file khác (bản gửi PO, file sinh ra từ nguồn md) thì sửa cả ở đó và sinh lại file. Ghi mốc nếu task có lịch sử hoạt động.
+
+## Đọc thử
+
+Phiên viết tài liệu biết sẵn mọi thứ nên không thấy chỗ khó hiểu của chính nó. Chạy một subagent mới (không phải fork, vì fork mang theo ngữ cảnh của phiên) và chỉ đưa cho nó:
+
+- Đường dẫn tài liệu, kèm yêu cầu không mở file nào khác, không đọc code, không tra DB.
+- Người đọc là ai và đã biết những gì, lấy từ bước 1.
+
+Yêu cầu nó đọc từ đầu tới cuối, trả danh sách đánh số, mỗi điểm trích nguyên văn kèm lý do, theo các loại:
+
+- Từ hoặc cụm không giải thích được nghĩa chỉ bằng tài liệu này, ví dụ "dòng" mà không rõ là dòng gì.
+- Câu phải đọc lại mới hiểu, hoặc hiểu được hai cách.
+- Đại từ, cụm chỉ trỏ hay động từ thiếu đối tượng, ví dụ "đổi shop" mà không rõ đổi cái gì của shop.
+- Câu hiển nhiên với người đọc này, bỏ đi không mất gì.
+
+Cuối cùng nó tóm tắt tài liệu nói gì trong 5 câu. Tóm tắt sai ở đâu thì đoạn tương ứng phải viết lại.
+
+Điểm không nhận thì ghi lý do ở Đầu ra. Không chạy được subagent thì nói rõ là chưa đọc thử, không tự đóng vai người đọc.
 
 ## Đầu ra
 
 - Kết quả xác minh: các điểm đã kiểm tra lại, mỗi điểm một dòng, nêu đúng hay sai và nguồn.
 - Bảng đề xuất: STT | Đoạn (mục + vài chữ đầu) | Đề xuất (câu viết lại cụ thể, không chỉ "sửa cho rõ") | Lý do (luật nào trong checklist, hoặc sai so với nguồn nào).
 - Việc cần user quyết: đánh số tiếp theo STT của bảng, mỗi việc kèm khuyến nghị và call_id của Jev nếu có.
+- Kết quả đọc thử: số điểm nêu ra, STT của các đề xuất sinh từ đó, và các điểm không nhận kèm lý do.
 - Danh sách các mục đã đọc mà không có đề xuất. Bắt buộc: đây là bằng chứng đã đọc hết.
 - Kết quả đối chiếu chéo: các luật đã soát, chỗ khác nhau có chủ đích thì nói rõ là có chủ đích.
 
